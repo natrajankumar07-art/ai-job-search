@@ -64,7 +64,7 @@ Shahjahanpur, India
 - Ran a field diagnostic of sales and after-sales funnels in Tier-2/3 consumer-durables markets, mapping end-to-end processes and interviewing 25+ customers to find revenue-leakage points.
 - Supported sales forecasting with trend and seasonality analysis.
 
-### Manager - Services - Schneider Electric (Jan 2022 - Feb 2023)
+### Manager - Services - Schneider Electric (Jun 2021 - Jun 2023)
 Gurugram, India
 - Generated USD 2.5M in net revenue and beat sales targets by 15.6%, directing complex service projects end to end through sales strategy, client acquisition and cross-functional coordination.
 - Led a team of 7-8 engineers with full delivery accountability; managed enterprise accounts across India, Singapore and Malaysia at 95% within-SLA resolution.

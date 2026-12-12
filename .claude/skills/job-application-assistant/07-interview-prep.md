@@ -20,7 +20,7 @@ Keep answers to 1-2 minutes. Be specific. End with what you learned or would do 
 the candidate fills them in before using the example. Never invent them in an interview prep pack. -->
 
 ### 1. Schneider Electric revenue delivery (commercial ownership, leadership)
-**S:** As Manager – Services at Schneider Electric (Gurugram, Jan 2022 – Feb 2023), I was responsible for complex service projects and enterprise accounts across India, Singapore and Malaysia.
+**S:** As Manager – Services at Schneider Electric (Gurugram, Jun 2021 – Jun 2023), I was responsible for complex service projects and enterprise accounts across India, Singapore and Malaysia.
 **T:** Grow net service revenue above target while keeping delivery quality high with a team of 7–8 engineers.
 **A:** Directed projects end to end: sales strategy, client acquisition and cross-functional coordination. Led the engineering team with full delivery accountability, and removed workflow inefficiencies to cut service turnaround time. [Add: one specific account or deal, and the inefficiency you fixed]
 **R:** USD 2.5M in net revenue, sales targets beaten by 15.6%, 95% within-SLA resolution, and Employee of the Year for revenue contribution (Jan 2023).
@@ -79,13 +79,13 @@ the candidate fills them in before using the example. Never invent them in an in
 ## Common Tough Questions
 
 ### "Why did you leave Schneider Electric?" / "Why are you looking now?"
-> Schneider: left in Feb 2023 to do the IIT Kanpur MBA (started Jul 2023) and move from services management toward strategy and AI. [Confirm how you'd describe the Feb–Jul 2023 period.] Now: Arnifi gave founder-level exposure to AI transformation; the next step is larger scope and deeper ownership in [this company's domain]. No negativity about Arnifi.
+> Schneider: two years full-time as Manager – Services (Jun 2021 – Jun 2023), then left to start the IIT Kanpur MBA in Jul 2023 and move from services management toward strategy and AI. Now: Arnifi gave founder-level exposure to AI transformation; the next step is larger scope and deeper ownership in [this company's domain]. No negativity about Arnifi.
 
 ### "You don't have [consulting tenure / in-bank experience / deep ML engineering]."
 > Acknowledge it directly, then bridge: founder-facing advisory work at Arnifi (Simplifi-IQ, SimpliFinance) for consulting; FRBSM and FUND-OS show banking and fund-admin domain depth (honestly framed as prototypes); for ML, the role is strategy and implementation, and directing AI-assisted builds with Claude Code plus governance design is the relevant skill.
 
 ### "You've been at Arnifi a short time / your experience is light for this level."
-> About 4.5 years of experience in total, including a quota-carrying management role with a team. Point to scope, not years: founder-level decisions, multi-market economics, and a portfolio of shipped prototypes.
+> About 3.5 years of full-time experience (Schneider Electric Jun 2021 – Jun 2023, Arnifi Jul 2025 onward), plus internships and a two-year MBA, including a quota-carrying management role with a team. Point to scope, not years: founder-level decisions, multi-market economics, and a portfolio of AI prototypes (never call them shipped).
 
 ### "Where do you see yourself in 5 years?"
 > Leading AI strategy and transformation for a business or portfolio, owning outcomes from opportunity to measurable value, ideally in financial services or AI-native companies across international markets.

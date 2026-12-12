@@ -33,7 +33,7 @@ Kumar Natrajan's self-described pattern is an **entrepreneurial, commercially or
 - International, high-growth settings
 
 ## Growth Areas (frame positively in applications)
-- **Relatively early-career for senior titles** (about 1.5 years in post-MBA leadership roles, plus about 1 year at Schneider Electric as Manager): frame as a fast track to ownership, with founder-level exposure at Arnifi and a strong portfolio of independent AI builds.
+- **Relatively early-career for senior titles** (about 1.5 years in the post-MBA Founder's Office role, plus 2 years at Schneider Electric as Manager - Services, Jun 2021 - Jun 2023): frame as a fast track to ownership, with founder-level exposure at Arnifi and a strong portfolio of independent AI builds.
 - **Not a hands-on software/ML engineer:** frame as "directs and validates AI-assisted implementation (Claude Code), owns product and architecture decisions, and keeps engineering rigor through tests and governance".
 
 ## Mapping to Job Posting Language

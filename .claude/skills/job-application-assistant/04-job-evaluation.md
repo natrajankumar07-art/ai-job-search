@@ -89,7 +89,7 @@ Does work history align with what they're looking for? Match on the function and
 **Moderate:** Consulting (Big 4 / MBB AI practices) at Manager level, since there's no prior consulting-firm tenure but the advisory work is directly relevant; bank strategy & transformation roles (strong domain prototypes, no in-bank employment); PE value creation / portfolio operations (strong modeling and agentic PE work, no PE-firm tenure); venture building / EIR
 **Entry-level:** Director-level roles needing 10+ years or large-team P&L; roles whose core is hands-on ML/software engineering
 
-**Experience calibration:** about 4.5 years of total professional experience (Schneider Electric 2022-2023 plus an internship, MBA 2023-2025, Arnifi Jul 2025 onward). Postings asking for 3-7 years fit; 8-10+ years is a stretch to flag, not an automatic skip, when the actual responsibilities match. Consider Director titles only when the scope and experience requirements are a credible match.
+**Experience calibration:** about 3.5 years of full-time professional experience (Schneider Electric Jun 2021 - Jun 2023, Arnifi Jul 2025 onward), plus internships and a two-year MBA (2023-2025). Never count the MBA as work experience. Postings asking for 3-7 years fit; 8-10+ years is a stretch to flag, not an automatic skip, when the actual responsibilities match. Consider Director titles only when the scope and experience requirements are a credible match.
 
 ### 3. Behavioral/Culture Fit (0-100)
 Does the role and company culture match the behavioral profile?
