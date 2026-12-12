@@ -55,7 +55,7 @@ Gate in 04-job-evaluation.md; /setup asks. -->
   - Product discovery and execution with developers; advisory and venture engagements: Simplifi-IQ, SimpliFinance (UAE GTM and product requirements), Khidmat (venture building)
 - **Summer Management Trainee (MBA Internship)** (May 2024 - Jul 2024) - **Voltas (UMPESL)** (Shahjahanpur, India)
   - Field diagnostic of sales and after-sales funnels; interviewed 25+ customers to find revenue-leakage points; sales forecasting
-- **Manager - Services** (Jan 2022 - Feb 2023) - **Schneider Electric** (Gurugram, India)
+- **Manager - Services** (Jun 2021 - Jun 2023) - **Schneider Electric** (Gurugram, India)
   - USD 2.5M net revenue; sales targets beaten by 15.6%
   - Led 7-8 engineers; enterprise accounts across India, Singapore and Malaysia at 95% within-SLA resolution
 - **Pre-Sales Engineering Intern** (Feb 2020 - Jul 2020) - **Schneider Electric** (Gurugram, India)
