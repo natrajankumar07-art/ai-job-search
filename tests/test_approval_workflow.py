@@ -21,6 +21,7 @@ sys.path.insert(0, str(REPO / "tools"))
 import app_package  # noqa: E402
 import approval_store as store  # noqa: E402
 import review_email  # noqa: E402
+import handoff  # noqa: E402
 
 T0 = datetime(2026, 12, 12, 10, 0, 0, tzinfo=timezone.utc)
 REVIEW = {
@@ -551,6 +552,178 @@ class DraftPreparationTests(Workspace):
         self.conn = store.connect(self.db)
 
 
+PAGE_CHROME = "Careers home | Search jobs | Sign in. " * 8
+
+
+def page(text, outcome="fetched", status=200, detail=""):
+    return lambda url: {"outcome": outcome, "http_status": status, "text": text, "detail": detail}
+
+
+OPEN_PAGE = page(PAGE_CHROME + " AI Strategy Manager. Lead AI adoption. " + PAGE_CHROME)
+
+
+class HandoffTests(Workspace):
+    def approved(self):
+        built, code = self.issued()
+        store.approve(self.conn, built["package_id"], built["version"], code, {"visa": "Yes, sponsorship needed"}, now=None)
+        return built
+
+    def check(self, built, fetcher=OPEN_PAGE, tracker=None, out=None):
+        return handoff.check(self.conn, built["package_id"], built["version"], out or self.tmp / "handoff",
+                             tracker=tracker or self.tmp / "no-tracker.csv", fetcher=fetcher)
+
+    def test_open_vacancy_hands_off_with_private_summary(self):
+        built = self.approved()
+        out = self.check(built)
+        self.assertEqual((out["result"], out["status"], out["submitted"]), ("open", "handed_off", False))
+        summary = Path(out["handoff_file"])
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(os.stat(summary).st_mode), 0o600)
+        text = summary.read_text(encoding="utf-8")
+        for needle in ("https://careers.acme.example/jobs/123", "cv.pdf", "cover_letter.pdf",
+                       "Yes, sponsorship needed", "Because of the AI roadmap.", "Stop instead of improvising"):
+            self.assertIn(needle, text)
+        self.assertEqual(self.pkg_status(built), "handed_off")
+
+    def test_stops_on_closed_changed_unreachable_or_unverifiable(self):
+        cases = {
+            "closed": page(PAGE_CHROME + " AI Strategy Manager. Lead AI adoption. No longer accepting applications."),
+            "changed": page(PAGE_CHROME + " AI Strategy Manager. Lead GenAI adoption. " + PAGE_CHROME),
+            "cannot_verify": page("Loading..."),
+        }
+        for label, fetcher in list(cases.items()) + [
+            ("closed", page("", "closed", 404, "HTTP 404")),
+            ("unreachable", page("", "unreachable", None, "fetch failed")),
+            ("cannot_verify", page("", "cannot_verify", None, "robots.txt does not permit automated access")),
+        ]:
+            with self.subTest(label=label):
+                built = self.approved()
+                with self.assertRaisesRegex(handoff.HandoffError, label):
+                    self.check(built, fetcher)
+                self.assertEqual(self.pkg_status(built), "approved")
+                last = self.conn.execute("SELECT event FROM audit ORDER BY seq DESC LIMIT 1").fetchone()[0]
+                self.assertEqual(last, "handoff_stopped")
+
+    def test_requires_intact_approved_package(self):
+        built, _ = self.issued()
+        with self.assertRaisesRegex(handoff.HandoffError, "only an approved package"):
+            self.check(built)
+        built = self.approved()
+        self.tamper(built)
+        with self.assertRaisesRegex(handoff.HandoffError, "changed after approval"):
+            self.check(built)
+        self.assertEqual(self.pkg_status(built), "invalidated")
+
+    def test_tracker_duplicate_blocks(self):
+        built = self.approved()
+        tracker = self.tmp / "tracker.csv"
+        tracker.write_text("date,company,role,status\n2026-11-01,ACME corp,AI strategy manager,applied\n", encoding="utf-8")
+        with self.assertRaisesRegex(handoff.HandoffError, "already has this application"):
+            self.check(built, tracker=tracker)
+        tracker.write_text("date,company,role,status\n2026-11-01,Acme Corp,AI Strategy Manager,drafted\n", encoding="utf-8")
+        self.assertEqual(self.check(built, tracker=tracker)["result"], "open")
+
+    def test_out_inside_repo_refused_before_fetch(self):
+        built = self.approved()
+        calls = []
+        with self.assertRaisesRegex(handoff.HandoffError, "outside the repository"):
+            self.check(built, lambda url: calls.append(url), out=REPO / "approvals" / "h")
+        self.assertEqual(calls, [])
+
+    def test_record_submitted_once_with_reference(self):
+        built = self.approved()
+        self.check(built)
+        out = handoff.record_submitted(self.conn, built["package_id"], built["version"], "REF-2026-001")
+        self.assertEqual((out["status"], out["reference"], out["recorded_after_handoff_expiry"]),
+                         ("submitted", "REF-2026-001", False))
+        with self.assertRaisesRegex(handoff.HandoffError, "not handed off"):
+            handoff.record_submitted(self.conn, built["package_id"], built["version"], "again")
+        with self.assertRaisesRegex(store.ApprovalError, "already submitted"):
+            store.register(self.conn, Path(self.build()["path"]))
+        events = [r[0] for r in self.conn.execute("SELECT event FROM audit ORDER BY seq")]
+        self.assertEqual(events[-2:], ["handoff_ready", "submitted"])
+        self.assertTrue(store.verify_chain(self.conn)["ok"])
+
+    def test_late_record_is_flagged(self):
+        built = self.approved()
+        self.check(built)
+        out = handoff.record_submitted(self.conn, built["package_id"], built["version"],
+                                       now=datetime.now(timezone.utc) + timedelta(hours=25))
+        self.assertTrue(out["recorded_after_handoff_expiry"])
+
+    def test_record_failed_returns_to_approved_and_needs_new_check(self):
+        built = self.approved()
+        self.check(built)
+        out = handoff.record_failed(self.conn, built["package_id"], built["version"], "Portal error on upload")
+        self.assertEqual(out["status"], "approved")
+        with self.assertRaisesRegex(handoff.HandoffError, "not handed off"):
+            handoff.record_submitted(self.conn, built["package_id"], built["version"])
+        self.assertEqual(self.check(built)["status"], "handed_off")
+
+    def test_attest_open_only_after_unverifiable_check(self):
+        built = self.approved()
+        with self.assertRaisesRegex(handoff.HandoffError, "run check first"):
+            handoff.attest_open(self.conn, built["package_id"], built["version"], self.tmp / "h",
+                                tracker=self.tmp / "none.csv", confirm="attest")
+        with self.assertRaises(handoff.HandoffError):
+            self.check(built, page("", "closed", 404, "HTTP 404"))
+        with self.assertRaisesRegex(handoff.HandoffError, "cannot be attested"):
+            handoff.attest_open(self.conn, built["package_id"], built["version"], self.tmp / "h",
+                                tracker=self.tmp / "none.csv", confirm="attest")
+        with self.assertRaises(handoff.HandoffError):
+            self.check(built, page("Loading..."))
+        out = handoff.attest_open(self.conn, built["package_id"], built["version"], self.tmp / "h",
+                                  tracker=self.tmp / "none.csv", confirm="attest")
+        self.assertEqual(out["status"], "handed_off")
+
+    def test_attest_open_cli_refuses_without_terminal(self):
+        built = self.approved()
+        with self.assertRaises(handoff.HandoffError):
+            self.check(built, page("Loading..."))
+        self.conn.close()
+        proc = subprocess.run([sys.executable, str(REPO / "tools" / "handoff.py"), "--db", str(self.db),
+                               "--tracker", str(self.tmp / "none.csv"), "attest-open", built["package_id"],
+                               "--version", "1", "--out", str(self.tmp / "h")],
+                              capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("interactive terminal", proc.stderr)
+        self.conn = store.connect(self.db)
+
+    def test_compare_is_reflow_and_markdown_insensitive(self):
+        posting = "## Senior AI Strategy Manager\n- Lead the **AI adoption** programme across the bank's retail units\n"
+        live = PAGE_CHROME + "Senior AI Strategy Manager Lead the AI adoption\nprogramme across the bank\u2019s retail units"
+        self.assertEqual(handoff.compare(posting, live)[0], "open")
+
+    def test_handoff_tool_cannot_submit(self):
+        source = (REPO / "tools" / "handoff.py").read_text(encoding="utf-8")
+        for forbidden in ("import smtplib", "import urllib", "import requests", "import socket", "send_message",
+                          "--data", "POST"):
+            self.assertNotIn(forbidden, source)
+
+
+class HandoffFetchParsingTests(unittest.TestCase):
+    """handoff.fetch() reads tools/fetch_page.py's output contract; subprocess is stubbed (no network)."""
+
+    def run_with(self, returncode, stdout):
+        from unittest import mock
+        fake = subprocess.CompletedProcess(args=[], returncode=returncode, stdout=stdout, stderr="")
+        with mock.patch.object(handoff.subprocess, "run", return_value=fake) as run:
+            result = handoff.fetch("https://careers.example.com/jobs/1")
+        argv = run.call_args.args[0]
+        self.assertEqual(Path(argv[1]).name, "fetch_page.py")
+        self.assertIn("--text", argv)
+        return result
+
+    def test_outcomes(self):
+        ok = self.run_with(0, "ALLOWED - robots.txt permits this path\nHTTP 200 size=10 saved=/tmp/x\n--- text ---\nHello job")
+        self.assertEqual((ok["outcome"], ok["http_status"]), ("fetched", 200))
+        self.assertIn("Hello job", ok["text"])
+        self.assertEqual(self.run_with(1, "DISALLOWED for *\n")["outcome"], "cannot_verify")
+        self.assertEqual(self.run_with(0, "ALLOWED\nHTTP 410 size=1 saved=/tmp/x\n")["outcome"], "closed")
+        self.assertEqual(self.run_with(0, "ALLOWED\nHTTP 403 size=1 saved=/tmp/x\n")["outcome"], "unreachable")
+        self.assertEqual(self.run_with(2, "")["outcome"], "unreachable")
+
+
 class WorkflowBoundaryTests(unittest.TestCase):
     """Refinement 6: existing workflows and portal policy are preserved."""
 
@@ -571,7 +744,7 @@ class WorkflowBoundaryTests(unittest.TestCase):
         self.assertIn("Never read, print or search for an approval code", text)
 
     def test_new_commands_send_and_submit_nothing(self):
-        for name in ("package", "approve", "reject"):
+        for name in ("package", "approve", "reject", "handoff"):
             text = (REPO / ".claude" / "commands" / f"{name}.md").read_text(encoding="utf-8")
             self.assertNotIn("mcp__claude_ai_Gmail", text, name)
             self.assertNotIn("send_message", text, name)
