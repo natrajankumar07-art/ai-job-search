@@ -44,80 +44,75 @@ Each priority has two kinds of block. **Plain terms** blocks are what the portal
 
 **Organize by function, not job title.** Titles vary across consulting firms, banks, tech companies, startups, PE firms and venture studios. Don't restrict to exact titles: evaluate the actual responsibilities and required experience. Use keywords in combination; a posting doesn't need to contain all of them.
 
-### Priority 1: AI strategy, transformation & adoption
+### Screening priorities (user direction, 2026-12-12)
 
-The core direction: finding AI opportunities, prioritizing them, and driving implementation and adoption.
+Prioritize roles where business transformation, AI adoption, product strategy, client advisory, commercial thinking and implementation governance matter more than hands-on ML engineering. When a posting's core is production AI/GenAI solution architecture, signing off technical designs, or leading data scientists and ML engineers, treat it as a technical-delivery role and mark it low fit even under a strategy title. Postings asking for 9+ years are a seniority stretch: flag them, never inflate the candidate's experience to fit them, and never relax the Eligibility or Language Gates to improve a score.
+
+### Priority 1: AI strategy, transformation & adoption consulting
+
+The core direction: advising on AI opportunities, prioritizing them, and leading business-side adoption and transformation.
 
 #### Plain terms (portal CLIs)
 
 ```
+AI Strategy Consultant
+AI Transformation Consultant
+GenAI Strategy and Adoption Manager
+Enterprise AI Consultant
+AI Business Transformation
+Technology Strategy Consultant
 AI Strategy Manager
 AI Transformation Manager
-AI Transformation Lead
-AI Strategy Consultant
-Enterprise AI Consultant
-GenAI Strategy Manager
 AI Adoption Lead
-AI Enablement Lead
-Agentic AI
-AI Solutions Strategist
-Head of AI Transformation
 ```
 
 #### WebSearch-only (`site:` fallback)
 
 ```
-site:linkedin.com/jobs ("AI Strategy" OR "AI Transformation") (Manager OR Lead OR Consultant) (Dubai OR "Abu Dhabi")
-site:linkedin.com/jobs ("GenAI" OR "Generative AI" OR "Agentic AI") (strategy OR transformation OR adoption) (Dubai OR "Abu Dhabi" OR Riyadh)
-site:bayt.com ("AI Strategy" OR "AI Transformation" OR "Generative AI") (Manager OR Lead) UAE
-site:gulftalent.com ("AI Strategy" OR "AI Transformation" OR "Enterprise AI")
-site:naukri.com ("AI Strategy" OR "AI Transformation" OR "GenAI Strategy") (Manager OR Lead) (Bengaluru OR Mumbai OR Gurugram)
-site:indeed.com ("AI Transformation" OR "AI Adoption" OR "AI Enablement") (Manager OR Lead) ("United Arab Emirates" OR Dubai)
-site:linkedin.com/jobs ("Agentic AI" OR "AI Solutions") (Strategist OR "Implementation Lead") (Dubai OR Riyadh OR Bengaluru)
+site:linkedin.com/jobs ("AI Strategy" OR "AI Transformation") (Consultant OR Manager) (Dubai OR "Abu Dhabi" OR Riyadh)
+site:linkedin.com/jobs ("GenAI" OR "Generative AI") (strategy OR adoption) (Manager OR Consultant) (Dubai OR "Abu Dhabi" OR Riyadh)
+site:linkedin.com/jobs ("Enterprise AI Consultant" OR "AI Business Transformation" OR "Technology Strategy Consultant") (Dubai OR Riyadh OR Bengaluru OR Mumbai)
+site:bayt.com ("AI Strategy" OR "AI Transformation" OR "Technology Strategy") (Consultant OR Manager) UAE
+site:gulftalent.com ("AI Strategy" OR "AI Transformation" OR "Enterprise AI" OR "Technology Strategy")
+site:naukri.com ("AI Strategy" OR "AI Transformation" OR "GenAI Strategy") (Consultant OR Manager) (Bengaluru OR Mumbai OR Gurugram)
+site:indeed.com ("AI Transformation" OR "AI Adoption" OR "AI Strategy") (Consultant OR Manager) ("United Arab Emirates" OR Dubai)
 ```
 
-### Priority 2: AI in financial services, FinTech & PE (domain edge)
+### Priority 2: AI product management & business-led AI programs
 
-Roles where the banking, regulatory reporting, fund administration and PE/IB valuation domain is the differentiator.
+Product strategy and program ownership for AI-enabled products, with the business side (not the engineering side) as the core of the job.
 
 #### Plain terms (portal CLIs)
 
 ```
-AI Product Manager FinTech
-Strategy and Transformation Manager Banking
-Digital Transformation Manager Bank
-AI Governance
-Value Creation AI
-Portfolio Operations AI
-Financial Services AI Consultant
+AI Product Manager
+Product Manager Enterprise AI
 Product Manager Agentic AI
+AI Program Manager
+AI Transformation Program Manager
 ```
 
 #### WebSearch-only (`site:` fallback)
 
 ```
-site:linkedin.com/jobs ("Product Manager") ("AI" OR "Agentic") (FinTech OR banking OR "financial services") (Dubai OR "Abu Dhabi" OR Riyadh)
-site:bayt.com ("Strategy" OR "Transformation") Manager bank (AI OR digital) UAE
-site:linkedin.com/jobs ("Value Creation" OR "Portfolio Operations") ("AI" OR "digital") (Dubai OR "Abu Dhabi" OR London OR "New York")
-site:linkedin.com/jobs ("AI Governance" OR "Responsible AI") (Manager OR Lead) (Dubai OR "Abu Dhabi" OR Riyadh OR Singapore)
-site:naukri.com ("AI Product Manager" OR "Product Manager - AI") (FinTech OR BFSI)
-site:linkedin.com/jobs ("fund administration" OR "private markets") ("AI" OR "transformation") (Manager OR Lead)
+site:linkedin.com/jobs "AI Product Manager" (Dubai OR "Abu Dhabi" OR Riyadh OR Bengaluru OR Mumbai)
+site:linkedin.com/jobs ("Product Manager") ("AI" OR "Agentic") (enterprise OR FinTech OR "financial services") (Dubai OR "Abu Dhabi" OR Riyadh)
+site:linkedin.com/jobs ("AI Program Manager" OR "AI Transformation Program Manager") (Dubai OR "Abu Dhabi" OR Riyadh)
+site:naukri.com ("AI Product Manager" OR "Product Manager - AI" OR "AI Program Manager") (Bengaluru OR Mumbai OR Gurugram)
 ```
 
-### Priority 3: Founder's Office, Chief of Staff & venture building
+### Priority 3: Chief of Staff (AI) & Founder's Office
 
 Strategic generalist roles with direct founder/CEO exposure in AI and technology companies.
 
 #### Plain terms (portal CLIs)
 
 ```
-Founder's Office
 Chief of Staff AI
+Founder's Office
 Chief of Staff Technology
 Venture Builder
 Entrepreneur in Residence
-Forward Deployed Strategist
-Strategy and Operations AI
 ```
 
 #### WebSearch-only (`site:` fallback)
@@ -126,34 +121,55 @@ Strategy and Operations AI
 site:wellfound.com ("Chief of Staff" OR "Founder's Office" OR "Founders Office") (AI OR fintech)
 site:linkedin.com/jobs ("Chief of Staff" OR "Founder's Office") (AI OR technology) (Dubai OR "Abu Dhabi" OR Riyadh OR Bengaluru)
 site:naukri.com ("Founder's Office" OR "Founders Office" OR "Chief of Staff") (AI OR SaaS OR fintech)
-site:linkedin.com/jobs ("Venture Builder" OR "Entrepreneur in Residence" OR "Venture Studio") (Dubai OR "Abu Dhabi" OR Riyadh OR London)
-site:linkedin.com/jobs ("Forward Deployed" Strategist OR "Deployment Strategist")
+site:linkedin.com/jobs ("Venture Builder" OR "Entrepreneur in Residence" OR "Venture Studio") (Dubai OR "Abu Dhabi" OR Riyadh)
 ```
 
-### Priority 4: Broader digital transformation & AI product (wider net)
+### Priority 4: AI in financial services, FinTech & PE (domain edge)
 
-Wider net. Check scope carefully for title-washing (strategic title, transactional duties) and for engineering-heavy roles.
+Roles where the banking, regulatory reporting, fund administration and PE/IB valuation domain is the differentiator. Same screening priorities apply.
+
+#### Plain terms (portal CLIs)
+
+```
+AI Product Manager FinTech
+Strategy and Transformation Manager Banking
+Digital Transformation Manager Bank
+AI Governance
+Financial Services AI Consultant
+Value Creation AI
+```
+
+#### WebSearch-only (`site:` fallback)
+
+```
+site:bayt.com ("Strategy" OR "Transformation") Manager bank (AI OR digital) UAE
+site:linkedin.com/jobs ("AI Governance" OR "Responsible AI") (Manager OR Lead OR Consultant) (Dubai OR "Abu Dhabi" OR Riyadh)
+site:linkedin.com/jobs ("Value Creation" OR "Portfolio Operations") ("AI" OR "digital") (Dubai OR "Abu Dhabi" OR London)
+site:linkedin.com/jobs ("fund administration" OR "private markets") ("AI" OR "transformation") (Manager OR Lead)
+```
+
+### Priority 5: Wider net (run with "broad" only)
+
+Check scope carefully for title-washing (strategic title, transactional duties) and for engineering-heavy roles.
 
 #### Plain terms (portal CLIs)
 
 ```
 Digital Transformation Manager
-AI Product Manager
-Product Manager Enterprise AI
+AI Solutions Strategist
+Forward Deployed Strategist
 Intelligent Automation Lead
-AI Consultant Big 4
-Technology Strategy Manager
+Strategy and Operations AI
 ```
 
 #### WebSearch-only (`site:` fallback)
 
 ```
 site:linkedin.com/jobs ("Digital Transformation Manager" OR "Technology Strategy Manager") (Dubai OR "Abu Dhabi" OR Riyadh)
-site:bayt.com ("Digital Transformation" OR "Intelligent Automation") (Manager OR Lead) UAE
-site:linkedin.com/jobs "AI Product Manager" (Dubai OR "Abu Dhabi" OR Riyadh OR Bengaluru OR Mumbai)
-site:linkedin.com/jobs (Deloitte OR PwC OR EY OR KPMG OR Accenture) ("AI" OR "GenAI") (Manager OR "Senior Manager") (Dubai OR Riyadh)
+site:linkedin.com/jobs (Deloitte OR PwC OR EY OR KPMG OR Accenture) ("AI" OR "GenAI") (Strategy OR Transformation) (Manager OR Consultant) (Dubai OR Riyadh)
 site:jobs.ashbyhq.com ("AI" OR "GenAI") ("Strategy" OR "Transformation" OR "Chief of Staff")
 site:boards.greenhouse.io ("AI" OR "GenAI") ("Strategy" OR "Transformation" OR "Chief of Staff" OR "Product Manager")
+site:linkedin.com/jobs ("Forward Deployed" Strategist OR "Deployment Strategist")
 ```
 
 ## Location Filter
