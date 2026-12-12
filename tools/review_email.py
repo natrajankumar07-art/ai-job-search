@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Render the review email for a registered application package (dry run only).
 
-Run: python3 tools/review_email.py render <package_id> --version N --out <dir>
-         [--to ADDRESS]
+Run: python3 tools/review_email.py render <package_id> --version N --out <dir> [--to ADDRESS]
+     python3 tools/review_email.py prepare-draft <package_id> --version N --out <dir> [--to ADDRESS]
+     python3 tools/review_email.py record-draft <package_id> --version N --draft-id ID
 
 Writes review.html, review.txt and review.eml (MIME, PDFs attached) to --out,
 which must be outside this repository (the session scratchpad). Nothing is
@@ -45,6 +46,10 @@ import approval_store as store  # noqa: E402
 
 CONFIG = ROOT / "approvals" / "config.json"
 DRY_RUN_CODE = "DRY-RUN-NO-CODE-ISSUED"
+CODE_ATTACHMENT = "approval-code.txt"
+DRY_RUN_NOTE = f"enter the approval code at the hidden prompt. DRY RUN: no code was issued ({DRY_RUN_CODE})"
+DRAFT_NOTE = (f"enter the single-use approval code from the attached file {CODE_ATTACHMENT} at the hidden prompt. "
+              "The code is not in this message body")
 RENDERABLE = ("prepared", "pending_approval", "approval_expired")
 _EMAIL = re.compile(r"^[^@\s<>\"']+@[^@\s<>\"']+\.[A-Za-z]{2,}$")
 _INVISIBLE = re.compile("[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f­​-‏‪-‮⁠-⁯﻿]")
@@ -130,7 +135,7 @@ def subject(p: dict, dry_run: bool) -> str:
     return _clean(f"{prefix}[Review needed] {m['company']} - {m['role']} ({m['package_id']} v{m['version']})")
 
 
-def render_text(p: dict, code: str, dry_run: bool) -> str:
+def render_text(p: dict, code_note: str, dry_run: bool) -> str:
     r, m = p["review"], p["manifest"]
     out = []
     if dry_run:
@@ -155,14 +160,14 @@ def render_text(p: dict, code: str, dry_run: bool) -> str:
             "Opening this email, clicking any link or replying does NOT approve anything.",
             "To approve, open your own terminal in the ai-job-search folder and run:",
             f"  python3 tools/approval_store.py approve {m['package_id']} --version {m['version']}",
-            f"and enter this single-use approval code at the hidden prompt: {code}",
+            f"and {code_note}.",
             "You will answer each declaration yourself. To reject, ask Claude to run /reject for this package.",
             "No decision keeps the package pending. Any change to the package invalidates this code.", ""]
     out += ["ORIGINAL JOB DESCRIPTION (third-party text)", "-" * 40, _clean(p["posting"]).strip(), "-" * 40]
     return "\n".join(out) + "\n"
 
 
-def render_html(p: dict, code: str, dry_run: bool) -> str:
+def render_html(p: dict, code_note: str, dry_run: bool) -> str:
     r, m = p["review"], p["manifest"]
     url = _clean(m["vacancy_url"])
     rows = []
@@ -201,7 +206,7 @@ def render_html(p: dict, code: str, dry_run: bool) -> str:
 <p><b>Opening this email, clicking any link or replying does not approve anything.</b></p>
 <p>To approve, open your own terminal in the ai-job-search folder and run:<br>
 <code>python3 tools/approval_store.py approve {_e(m['package_id'])} --version {_e(m['version'])}</code><br>
-and enter this single-use approval code at the hidden prompt: <code>{_e(code)}</code></p>
+and {_e(code_note)}.</p>
 <p>You will answer each declaration yourself. To reject, ask Claude to run /reject for this package.
 No decision keeps the package pending. Any change to the package invalidates this code.</p>
 <h3>Original job description (third-party text)</h3>
@@ -210,7 +215,7 @@ No decision keeps the package pending. Any change to the package invalidates thi
 """
 
 
-def build_message(p: dict, to: str, code: str, dry_run: bool) -> EmailMessage:
+def build_message(p: dict, to: str, code_note: str, dry_run: bool) -> EmailMessage:
     msg = EmailMessage(policy=SMTP)
     msg["To"] = to
     msg["Subject"] = subject(p, dry_run)
@@ -218,8 +223,8 @@ def build_message(p: dict, to: str, code: str, dry_run: bool) -> EmailMessage:
     msg["X-AI-Job-Search-Package-SHA256"] = p["row"]["package_hash"]
     if dry_run:
         msg["X-AI-Job-Search-Dry-Run"] = "true"
-    msg.set_content(render_text(p, code, dry_run))
-    msg.add_alternative(render_html(p, code, dry_run), subtype="html")
+    msg.set_content(render_text(p, code_note, dry_run))
+    msg.add_alternative(render_html(p, code_note, dry_run), subtype="html")
     msg.add_attachment(p["cv"], maintype="application", subtype="pdf", filename="cv.pdf")
     msg.add_attachment(p["cover"], maintype="application", subtype="pdf", filename="cover_letter.pdf")
     return msg
@@ -236,11 +241,11 @@ def render(conn, package_id: str, version: int, out: Path, to: str | None = None
     out = _outside_repo(Path(out))
     address = recipient(to)
     package = load(conn, package_id, version)
-    msg = build_message(package, address, DRY_RUN_CODE, dry_run=True)
+    msg = build_message(package, address, DRY_RUN_NOTE, dry_run=True)
     out.mkdir(parents=True, exist_ok=True)
     files = {
-        "review.txt": render_text(package, DRY_RUN_CODE, True).encode("utf-8"),
-        "review.html": render_html(package, DRY_RUN_CODE, True).encode("utf-8"),
+        "review.txt": render_text(package, DRY_RUN_NOTE, True).encode("utf-8"),
+        "review.html": render_html(package, DRY_RUN_NOTE, True).encode("utf-8"),
         "review.eml": msg.as_bytes(),
     }
     for name, data in files.items():
@@ -252,6 +257,53 @@ def render(conn, package_id: str, version: int, out: Path, to: str | None = None
             "attachments": ["cv.pdf", "cover_letter.pdf"], "sent": False}
 
 
+def prepare_draft(conn, package_id: str, version: int, out: Path, to: str | None = None,
+                  ttl_days: int = store.DEFAULT_TTL_DAYS, outbox: Path | None = None) -> dict:
+    """Issue a code into a 0600 file and render code-free bodies for a Gmail draft.
+
+    The code is never read here, never printed and never placed in a body: the
+    caller attaches the code file by path and SHA-256 (a file reference the
+    Gmail connector fills in itself), so the code does not pass through an
+    agent's context. Nothing is sent or drafted by this function."""
+    out = _outside_repo(Path(out))
+    address = recipient(to)
+    package = load(conn, package_id, version)
+    issued = store.issue(conn, package_id, version, ttl_days=ttl_days, outbox=outbox)
+    code_file = Path(issued["code_file"]).resolve()
+    out.mkdir(parents=True, exist_ok=True)
+    text_path, html_path = out / "draft.txt", out / "draft.html"
+    text_path.write_text(render_text(package, DRAFT_NOTE, False), encoding="utf-8")
+    html_path.write_text(render_html(package, DRAFT_NOTE, False), encoding="utf-8")
+    base = Path(package["row"]["path"]).resolve()
+    attachments = [
+        {"filename": "cv.pdf", "mimeType": "application/pdf", "path": str(base / "cv.pdf"),
+         "sha256": app_package.sha256_file(base / "cv.pdf")},
+        {"filename": "cover_letter.pdf", "mimeType": "application/pdf", "path": str(base / "cover_letter.pdf"),
+         "sha256": app_package.sha256_file(base / "cover_letter.pdf")},
+        {"filename": CODE_ATTACHMENT, "mimeType": "text/plain", "path": str(code_file),
+         "sha256": app_package.sha256_file(code_file)},
+    ]
+    store.audit(conn, "draft_prepared", package_id, version, to=address, expires_at=issued["expires_at"],
+                attachments=[a["filename"] for a in attachments])
+    return {"package_id": package_id, "version": version, "to": address, "subject": subject(package, False),
+            "body_txt": str(text_path), "body_html": str(html_path), "attachments": attachments,
+            "expires_at": issued["expires_at"], "sent": False}
+
+
+def record_draft(conn, package_id: str, version: int, draft_id: str, code_file: Path | None = None) -> dict:
+    """Audit the created draft and delete the local code file; Gmail now holds the only copy."""
+    if not re.match(r"^[A-Za-z0-9_-]{1,128}$", draft_id or ""):
+        raise ReviewError("draft id must be the id Gmail returned")
+    store._package(conn, package_id, version)
+    code_file = Path(code_file) if code_file else store.DEFAULT_DB.parent / "outbox" / f"{package_id}-v{version}.code"
+    removed = False
+    if code_file.exists():
+        code_file.unlink()
+        removed = True
+    store.audit(conn, "draft_created", package_id, version, draft_id=draft_id, local_code_file_removed=removed)
+    return {"package_id": package_id, "version": version, "draft_id": draft_id, "local_code_file_removed": removed}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--db", default=None, help=argparse.SUPPRESS)
@@ -261,10 +313,28 @@ def main(argv: list[str] | None = None) -> int:
     r.add_argument("--version", type=int, required=True)
     r.add_argument("--out", required=True)
     r.add_argument("--to", default=None)
+    d = sub.add_parser("prepare-draft", help="issue a code into a file and render code-free draft bodies; never sends")
+    d.add_argument("package_id")
+    d.add_argument("--version", type=int, required=True)
+    d.add_argument("--out", required=True)
+    d.add_argument("--to", default=None)
+    d.add_argument("--ttl-days", type=int, default=store.DEFAULT_TTL_DAYS)
+    rd = sub.add_parser("record-draft", help="audit the Gmail draft id and delete the local code file")
+    rd.add_argument("package_id")
+    rd.add_argument("--version", type=int, required=True)
+    rd.add_argument("--draft-id", required=True)
     args = parser.parse_args(argv)
     conn = store.connect(Path(args.db) if args.db else None)
+    outbox = Path(args.db).parent / "outbox" if args.db else None
     try:
-        print(json.dumps(render(conn, args.package_id, args.version, Path(args.out), args.to), ensure_ascii=True, indent=2))
+        if args.command == "render":
+            out = render(conn, args.package_id, args.version, Path(args.out), args.to)
+        elif args.command == "prepare-draft":
+            out = prepare_draft(conn, args.package_id, args.version, Path(args.out), args.to, args.ttl_days, outbox)
+        else:
+            code_file = outbox / f"{args.package_id}-v{args.version}.code" if outbox else None
+            out = record_draft(conn, args.package_id, args.version, args.draft_id, code_file)
+        print(json.dumps(out, ensure_ascii=True, indent=2))
         return 0
     except (ReviewError, store.ApprovalError, app_package.PackageError) as exc:
         sys.stderr.write(json.dumps({"error": str(exc), "code": "REVIEW_ERROR"}, ensure_ascii=True) + "\n")

@@ -490,6 +490,67 @@ class ReviewEmailTests(Workspace):
             self.assertNotIn(f"import {forbidden}", source)
 
 
+class DraftPreparationTests(Workspace):
+    TO = "review@example.com"
+
+    def prepare(self):
+        built = self.registered()
+        info = review_email.prepare_draft(self.conn, built["package_id"], built["version"], self.tmp / "draft",
+                                          to=self.TO, outbox=self.outbox)
+        return built, info
+
+    def test_code_only_in_attachment_file(self):
+        built, info = self.prepare()
+        code_ref = [a for a in info["attachments"] if a["filename"] == review_email.CODE_ATTACHMENT][0]
+        code = Path(code_ref["path"]).read_text(encoding="ascii").strip()
+        self.assertGreaterEqual(len(code), 43)
+        for key in ("body_txt", "body_html"):
+            body = Path(info[key]).read_text(encoding="utf-8")
+            self.assertNotIn(code, body)
+            self.assertIn(review_email.CODE_ATTACHMENT, body)
+            self.assertNotIn("DRY RUN", body)
+        self.assertNotIn(code, json.dumps(info))
+        self.assertEqual(code_ref["sha256"], app_package.sha256_file(Path(code_ref["path"])))
+        self.assertEqual(self.pkg_status(built), "pending_approval")
+        # the attached code really approves this exact package
+        store.approve(self.conn, built["package_id"], built["version"], code, {"visa": "Yes"}, now=None)
+        self.assertEqual(self.pkg_status(built), "approved")
+
+    def test_attachments_match_packaged_pdfs(self):
+        built, info = self.prepare()
+        manifest = json.loads((Path(built["path"]) / "manifest.json").read_text(encoding="ascii"))
+        by_name = {a["filename"]: a for a in info["attachments"]}
+        self.assertEqual(by_name["cv.pdf"]["sha256"], manifest["files"]["cv.pdf"])
+        self.assertEqual(by_name["cover_letter.pdf"]["sha256"], manifest["files"]["cover_letter.pdf"])
+        self.assertFalse(info["sent"])
+
+    def test_record_draft_removes_code_file_and_audits(self):
+        built, info = self.prepare()
+        code_path = Path([a for a in info["attachments"] if a["filename"] == review_email.CODE_ATTACHMENT][0]["path"])
+        out = review_email.record_draft(self.conn, built["package_id"], built["version"], "r-123_abc", code_path)
+        self.assertTrue(out["local_code_file_removed"])
+        self.assertFalse(code_path.exists())
+        events = [r["event"] for r in self.conn.execute("SELECT event FROM audit ORDER BY seq")]
+        self.assertEqual(events[-2:], ["draft_prepared", "draft_created"])
+        self.assertTrue(store.verify_chain(self.conn)["ok"])
+        with self.assertRaises(review_email.ReviewError):
+            review_email.record_draft(self.conn, built["package_id"], built["version"], "bad id; rm -rf", code_path)
+
+    def test_cli_prepare_draft_never_prints_code(self):
+        built = self.registered()
+        self.conn.close()
+        proc = subprocess.run([sys.executable, str(REPO / "tools" / "review_email.py"), "--db", str(self.db),
+                               "prepare-draft", built["package_id"], "--version", "1", "--out", str(self.tmp / "d"),
+                               "--to", self.TO], capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        info = json.loads(proc.stdout)
+        code_path = Path([a for a in info["attachments"] if a["filename"] == review_email.CODE_ATTACHMENT][0]["path"])
+        self.assertEqual(code_path.parent.resolve(), (self.db.parent / "outbox").resolve())
+        code = code_path.read_text(encoding="ascii").strip()
+        self.assertNotIn(code, proc.stdout + proc.stderr)
+        self.conn = store.connect(self.db)
+
+
 class WorkflowBoundaryTests(unittest.TestCase):
     """Refinement 6: existing workflows and portal policy are preserved."""
 

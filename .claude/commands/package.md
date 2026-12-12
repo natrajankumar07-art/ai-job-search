@@ -89,7 +89,7 @@ Render the review email locally to check it. This never sends anything and issue
 python3 tools/review_email.py render <package_id> --version <N> --out <scratchpad>/review
 ```
 
-It writes `review.html`, `review.txt` and `review.eml` (both PDFs attached) to the scratchpad; `--out` inside the repository is refused. The recipient comes from `approvals/config.json` (`review_email`) or `--to`. Never call any Gmail tool from this command: creating a draft or sending is a later phase that needs the user's separate authorization.
+It writes `review.html`, `review.txt` and `review.eml` (both PDFs attached) to the scratchpad; `--out` inside the repository is refused. The recipient comes from `approvals/config.json` (`review_email`) or `--to`. Never call any Gmail tool from this command. Creating a Gmail draft (code as an attached file, see `tools/README_APPROVALS.md`) needs the user's explicit request for that package; sending is not implemented.
 
 ## Step 4: Report
 

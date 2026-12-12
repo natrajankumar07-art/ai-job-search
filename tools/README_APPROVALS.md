@@ -136,12 +136,22 @@ the only link is the official application URL, shown as itself. Each render is
 recorded as a `review_rendered` audit event with the `.eml` SHA-256. The recipient
 comes from `approvals/config.json` (`{"review_email": "..."}`, gitignored) or `--to`.
 
+### Gmail draft (code as an attached file)
+
+`review_email.py prepare-draft <package_id> --version N --out <dir>` issues a code
+into `approvals/outbox/<package_id>-v<N>.code` (0600) and renders code-free
+`draft.txt` / `draft.html`. It prints only paths and SHA-256 values. The agent
+then creates a Gmail **draft** (never a send) with the bodies and three
+attachments given as Gmail connector file references
+(`sha256:<hex>:<absolute path>`): `cv.pdf`, `cover_letter.pdf` and
+`approval-code.txt`. The connector reads the code file itself, so the code never
+enters the agent's context or transcript. `record-draft ... --draft-id ID` then
+audits the draft id and deletes the local code file, leaving the draft as the only
+copy. Do not open the draft's attachments through the connector.
+
 ## Not implemented yet (later phases, separate authorization)
 
-- **Phase 3, delivery:** a Gmail draft to the review address carrying a real
-  approval code, then sending, each only after explicit authorization. Note that
-  the Gmail connector passes the email body, and so the code, through the agent's
-  session transcript.
+- **Sending** the review email.
 - **Phase 4, manual handoff:** immediately before handing a package over, the
   vacancy is re-verified; the handoff stops if the posting is closed, likely
   closed, changed (strict: any difference in the normalized posting text),
