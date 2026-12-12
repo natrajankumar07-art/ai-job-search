@@ -61,7 +61,7 @@ MAX_FAILED_ATTEMPTS = 5
 GENESIS = "0" * 64
 
 # Package states. Active ones can still move toward submission.
-ACTIVE = ("prepared", "pending_approval", "approval_expired", "approved")
+ACTIVE = ("prepared", "pending_approval", "approval_expired", "approved", "handed_off")
 TERMINAL = ("rejected", "invalidated", "superseded", "submitted", "submission_failed")
 
 SCHEMA_SQL = """

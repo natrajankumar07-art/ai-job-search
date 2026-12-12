@@ -5,10 +5,10 @@ anything can be handed off for submission. This file documents the design, the
 security model and the operating procedures for `tools/app_package.py` and
 `tools/approval_store.py`, driven by `/package`, `/approve` and `/reject`.
 
-**Release status.** Phases 1-2 (packaging, approval store, audit log) and the
-phase 3 **dry-run** review email are implemented and tested offline. Creating a
-Gmail draft, sending, and the manual submission handoff (phase 4) are not
-implemented: nothing in this workflow sends email or submits an application. `/scrape`, `/rank` and `/apply` are unchanged.
+**Release status.** Packaging, the approval store and audit log, the review
+email (dry run and Gmail draft with the code as an attachment) and the manual
+submission handoff are implemented. Sending email is not implemented, and nothing
+in this workflow submits an application: the user always submits by hand. `/scrape`, `/rank` and `/apply` are unchanged.
 The LinkedIn portal stays `enabled: false`, and no NaukriGulf automation exists.
 
 ## Lifecycle
@@ -149,9 +149,42 @@ enters the agent's context or transcript. `record-draft ... --draft-id ID` then
 audits the draft id and deletes the local code file, leaving the draft as the only
 copy. Do not open the draft's attachments through the connector.
 
-## Not implemented yet (later phases, separate authorization)
+## Manual handoff (phase 4)
 
-- **Sending** the review email.
+`tools/handoff.py`, driven by `/handoff`. The user submits; the tool never does.
+
+1. **`check`** refuses unless the package is `approved`, its files still hash to
+   the approved hash, the stored decision hash (covering the user's declaration
+   answers) verifies, no submission is recorded for the vacancy, and
+   `job_search_tracker.csv` has no non-draft row for the same company and role.
+2. It then **re-verifies the vacancy immediately**: it fetches the official URL
+   itself through `tools/fetch_page.py` (GET only, robots.txt enforced) and stops on
+   - **closed:** HTTP 404/410, or closed-posting wording on the page;
+   - **unreachable:** transport failure or any non-200 status;
+   - **cannot_verify:** robots.txt refuses, or the page has too little text to
+     compare (for example JavaScript-rendered);
+   - **changed (strict):** any significant line (6+ words, else 3+) of the
+     approved posting is missing from the live page after case, punctuation,
+     markdown and line-wrap folding. Extra page content is ignored.
+3. On **open**, the package becomes `handed_off` for 24 hours and a 0600
+   `handoff-<id>-v<N>.md` is written outside the repo: official URL, the exact
+   files to upload, the approved answers, the user's confirmed declaration answers
+   and stop rules (unexpected questions, CAPTCHA, errors).
+4. **`attest-open`** (terminal-only) lets the user, after viewing the posting
+   themselves, attest it open and unchanged when the automated check was
+   `unreachable` or `cannot_verify`. It is refused after `closed` or `changed`.
+5. **`record-submitted [--reference]`** records the manual submission (one per
+   vacancy, enforced by a unique index), flags a record made after the 24-hour
+   handoff expired, and sets `submitted`. **`record-failed --reason`** records the
+   failure and returns the package to `approved`; a retry needs a fresh `check`.
+
+Every check, stop, handoff and result is an audit event (`handoff_stopped`,
+`handoff_ready`, `submitted`, `submission_failed`). The tracker is not edited
+here: `/outcome` moves the row from `drafted` to `applied`, as before.
+
+## Not implemented yet (separate authorization)
+
+- **Sending** the review email, and submission notification emails.
 - **Phase 4, manual handoff:** immediately before handing a package over, the
   vacancy is re-verified; the handoff stops if the posting is closed, likely
   closed, changed (strict: any difference in the normalized posting text),
