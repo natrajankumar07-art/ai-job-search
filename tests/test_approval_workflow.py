@@ -694,6 +694,19 @@ class HandoffTests(Workspace):
         live = PAGE_CHROME + "Senior AI Strategy Manager Lead the AI adoption\nprogramme across the bank\u2019s retail units"
         self.assertEqual(handoff.compare(posting, live)[0], "open")
 
+    def test_compare_ignores_the_archive_header_only(self):
+        body = "Own two or three sponsored initiatives at a time from problem definition to a dated outcome\n"
+        posting = ("# Strategy & Operations, Office of the CPTO - ai71\n\n"
+                   "Source: https://job-boards.example.com/acme/jobs/1\nArchived: 2026-12-12\n\n" + body
+                   + "\n## posting_guard\nposting_guard: clean (3 checks)\n")
+        live = PAGE_CHROME + body
+        self.assertEqual(handoff.compare(posting, live)[0], "open")
+        # posting text after the header is still compared strictly
+        changed = posting.replace("two or three", "four or five")
+        self.assertEqual(handoff.compare(changed, live)[0], "cannot_verify")
+        extra = posting.replace(body, body + "Run the weekly leadership meeting and the monthly business review\n")
+        self.assertEqual(handoff.compare(extra, live)[0], "changed")
+
     def test_handoff_tool_cannot_submit(self):
         source = (REPO / "tools" / "handoff.py").read_text(encoding="utf-8")
         for forbidden in ("import smtplib", "import urllib", "import requests", "import socket", "send_message",

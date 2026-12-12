@@ -86,8 +86,27 @@ def _fold(text: str) -> str:
     return " ".join(re.findall(r"[^\W_]+", text))
 
 
+ARCHIVE_META = re.compile(r"^\s*(?:#\s|(?:source|archived|fetched|retrieved)\s*:)", re.I)
+GUARD_SECTION = re.compile(r"^\s*##\s*posting_guard\b", re.I)
+
+
+def strip_archive_header(posting: str) -> str:
+    """Drop the lines the workspace adds when it saves a posting, which never appear on the live page.
+
+    Only the leading block counts: blank lines, a `# <title>` heading and `Source:` / `Archived:` /
+    `Fetched:` / `Retrieved:` lines before the first line of posting text, plus a trailing
+    `## posting_guard` section. Everything from the first posting line on is compared as before.
+    """
+    lines = posting.splitlines()
+    start = 0
+    while start < len(lines) and (not lines[start].strip() or ARCHIVE_META.match(lines[start])):
+        start += 1
+    end = next((i for i in range(start, len(lines)) if GUARD_SECTION.match(lines[i])), len(lines))
+    return "\n".join(lines[start:end])
+
+
 def significant_lines(posting: str) -> list[str]:
-    lines = [_fold(line) for line in posting.splitlines()]
+    lines = [_fold(line) for line in strip_archive_header(posting).splitlines()]
     long = [line for line in lines if len(line.split()) >= SIGNIFICANT_WORDS]
     return long or [line for line in lines if len(line.split()) >= 3]
 
