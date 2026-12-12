@@ -70,7 +70,7 @@ A compile that stops on ``! LaTeX Error: File `<file>' not found`` (a `.sty` or 
     linkcolor=blue,
     filecolor=magenta,
     urlcolor=blue,
-    pdftitle={[YOUR_NAME] - CV},
+    pdftitle={Kumar Natrajan - CV},
     % Keep pdfpagemode=UseNone: this block runs after moderncv's own
     % \AtEndPreamble (moderncv.cls sets pdfpagemode there), so a FullScreen
     % value here would win and open every CV in fullscreen presentation mode.
@@ -80,16 +80,16 @@ A compile that stops on ``! LaTeX Error: File `<file>' not found`` (a `.sty` or 
 \usepackage{import}
 
 % Personal data
-\name{[FIRST_NAME]}{[LAST_NAME]}
+\name{Kumar}{Natrajan}
 % If you have no address to list, DELETE this whole line. \address{}{}{} fails
 % with "There's no line here to end" on every moderncv version.
-\address{[YOUR_ADDRESS]}{}{}
-\phone[mobile]{[YOUR_PHONE]}
-\email{[YOUR_EMAIL]}
+\address{Dubai, UAE}{}{}
+\phone[mobile]{+971 55 904 6061}
+\email{natrajan@iitkalumni.org}
 % Print the URLs as visible text: a hyperlink's target URL is not in the PDF text layer, so an ATS sees only the link text.
 % One URL per row: moderncv cannot wrap inside an \extrainfo item, so two real-length URLs on one line overflow the page.
 % No GitHub (or LinkedIn) profile? Delete its row and the \\ between the two rows.
-\extrainfo{\urlstyle{same}\begin{tabular}[t]{@{}c@{}}\href{[YOUR_LINKEDIN_URL]}{\nolinkurl{[YOUR_LINKEDIN_URL]}}\\\href{[YOUR_GITHUB_URL]}{\nolinkurl{[YOUR_GITHUB_URL]}}\end{tabular}}
+\extrainfo{\urlstyle{same}\begin{tabular}[t]{@{}c@{}}\href{https://linkedin.com/in/kumarna23}{\nolinkurl{linkedin.com/in/kumarna23}}\\\href{https://github.com/natrajankumar07-art}{\nolinkurl{github.com/natrajankumar07-art}}\end{tabular}}
 
 \begin{document}
 \makecvtitle
@@ -139,6 +139,44 @@ Two related patterns are fine and should be kept:
 
 Section headings such as `\section{Core Competencies}`, `Professional Experience`, `Education`, `Languages`, `Publications`, `Honors and Awards`, `References` (and any others your template defines), plus the `Available upon request.` line under References, are all **literal English text baked into the template** - they do not translate themselves. Whenever the CV language (see `CV language` in the candidate profile) is not English, translate every one of these too, whatever they are, not just the body prose - a CV with a fully localized profile statement and bullets sitting under untouched English section headers reads as sloppy and inconsistent, and it's an easy thing to forget precisely because the prose translation is the obvious, visible part of the job. Worked example for Spanish: `Competencias Clave`, `Experiencia Profesional`, `Educaci\'on`, `Idiomas`, `Publicaciones`, `Distinciones y Premios`, `Referencias`, `Disponibles a solicitud.` The same rule applies for any other target language - check this explicitly during the verification pass.
 
+## Accomplishment-Writing Standard (MANDATORY for this candidate)
+
+Set by the candidate on 2026-12-12. Applies to every bullet in Professional Experience, Independent Projects and Achievements, in the master CV (`cv/main_example.tex`) and in every tailored CV. It is a factual-accuracy standard as much as a style one: the same claims must hold in cover letters and interview prep.
+
+**Formula: Accomplished [X] as measured by [Y] by doing [Z].**
+
+For every bullet:
+1. **Open with a strong, specific action verb** (Generated, Led, Designed, Diagnosed, Defined, Architected, Prototyped, Reduced). Present tense for the current role, past tense for everything else.
+2. **[X]: state what was accomplished, improved, built, delivered, led or enabled**, not the duty.
+3. **[Y]: quantify with verified metrics only**: revenue, %, team size, scale, time, workflow count, technical scope (routes, tables, tests, tools). Metrics come from `01-candidate-profile.md` and nowhere else. Counting items the profile itself lists is fine (for example "five PE/IB analyses" when five are named); estimating is not.
+4. **[Z]: explain how**: the strategy, decision, execution or technology that produced it.
+5. **Prioritize business outcome, ownership and relevance to the target role** over responsibility descriptions. Order bullets in each entry strongest/most relevant first.
+
+**Rules:**
+- **Banned openers:** "Responsible for", "Worked on", "Involved in", "Assisted with", "Helped", "Participated in". Replace with the precise verb the evidence supports.
+- **Ownership must be accurate.** Use "Led / Designed / Defined / Built" only where the profile shows individual ownership. Use "Contributed to", "Worked with [co-founder/team] to", or "Co-developed" for team work (for example SimpliFinance GTM is "contributed to"). For AI-assisted builds the candidate owns product and architecture and directs and tests the implementation, so say exactly that.
+- **No fabrication:** never invent revenue, savings, adoption, deployment, customer or user numbers, performance improvements or technical capabilities. Company-scale facts (such as "Arnifi serves 1,100+ companies") are context, never the candidate's own impact.
+- **Project status is part of the claim:** prototypes, internal betas and synthetic-data demos are never described as deployed, live, in production, adopted or commercial. Keep the status line on every project entry.
+- **No metric available → concrete qualitative evidence** (scope, markets, named workflows, controls designed, who it was done with). Never a placeholder number, never "significantly", "greatly" or "substantially".
+- **Concise and ATS-readable:** ideally 1-2 lines and at most 3; plain text, no tables or icons inside bullets; the posting's hard keywords where truthful (`10-echo-traps.md`).
+- **Tailor the emphasis** for AI Strategy, AI Transformation, Enterprise AI, AI Product Management, Financial Services and consulting roles. Reframe emphasis, not substance (`03-writing-style.md` rule 6).
+- **Core Competencies are exempt:** they stay as keyword lists for ATS matching. The standard governs accomplishment bullets.
+
+**Worked examples (from this candidate's verified record):**
+- Weak: "Managed services operations and led a team of engineers."
+  Strong: "Led a 7-8-engineer team with full delivery accountability, sustaining 95% within-SLA resolution across enterprise accounts in India, Singapore and Malaysia."
+- Weak: "Worked on an AI copilot for banking operations."
+  Strong: "Designed an AI copilot prototype for bank balance-sheet management and regulatory reporting in which deterministic Python engines compute every LCR, NSFR, capital and stress figure, so no reported number is model-generated."
+
+**Audit classes (use when reviewing any CV against this standard):**
+- **Strong:** clear action, the candidate's own contribution, and a measurable or concrete outcome. Keep.
+- **Improve:** a specific contribution exists but the business value or result is unclear. Sharpen X or Z from the profile. If Y needs data the profile lacks, keep the bullet honest and ask the candidate for the metric; never fill the gap.
+- **Rewrite:** a generic responsibility or activity with no accomplishment. Rebuild it from profile facts, merge it into a stronger bullet, or anchor it to a concrete instance.
+
+**Source fidelity when condensing:** shortening a bullet must not drop the qualifiers that carry its value or honesty (the problem it solved, "on competitive bids", "AI-powered", "value proposition", ownership words such as "contributed to" and "with its co-founder"). Compare against `01-candidate-profile.md` after every trim. Keep one engagement per bullet: don't merge unrelated engagements to save a line.
+
+**Self-check before compiling (part of the Verification Checklist):** for each bullet, can you point to X, Y (or the qualitative evidence) and Z, and to the line in `01-candidate-profile.md` that supports each? Does it start with a verb, avoid every banned opener, and state the ownership and project status honestly? If not, rewrite it.
+
 ## Section-by-Section Tailoring
 
 ### Profile Statement / Elevator Pitch (Best Practice)
@@ -151,11 +189,19 @@ When the role sits outside your home domain, **lead with the domain-transfer arg
 **Create 2-3 profile statement templates for your main role types:**
 
 <!-- SETUP: These are populated based on your background -->
-**For [YOUR_PRIMARY_ROLE_TYPE] roles:**
-> [YOUR_PROFILE_STATEMENT_TEMPLATE_1]
+**For AI Strategy / AI Transformation / Enterprise AI consulting roles:**
+> AI strategy and transformation professional who turns business problems into prioritized AI opportunities, product requirements and governed implementation plans. Works with founders and clients at Arnifi (Dubai) to identify and implement AI and automation use cases across commercial and operational workflows, backed by hands-on agentic AI builds with Claude Code and the Anthropic API that put human review, auditability and deterministic calculation at the core. IIT Kanpur MBA and engineering graduate with a commercial track record of USD 2.5M in net revenue at Schneider Electric.
 
-**For [YOUR_SECONDARY_ROLE_TYPE] roles:**
-> [YOUR_PROFILE_STATEMENT_TEMPLATE_2]
+**For AI Product Manager roles (agentic platforms, FinTech, enterprise AI):**
+> Product-minded AI strategist who takes ambiguous business problems through discovery, requirements and delivery with developers. Has defined product and architecture for AI copilots in banking regulatory reporting and private-markets fund administration (prototypes on synthetic data), with governance built in: typed read-only tools, human-review gates and verified calculation engines. Directs implementation with Claude Code. Brings founder-facing product work at Arnifi, an IIT Kanpur MBA and an engineering foundation.
+
+**For Chief of Staff / Founder's Office / venture-building roles:**
+> Founder's Office manager at Arnifi, an AI-powered business-setup and compliance platform serving 1,100+ companies, working directly with founders on business models, market entry (UAE, KSA, USA, India), revenue and CAC metrics, and AI-enabled transformation. Has shaped GTM and product for ventures including SimpliFinance and Khidmat. Commercially proven (USD 2.5M net revenue, Employee of the Year at Schneider Electric) and comfortable turning ambiguity into an executed plan.
+
+**For financial-services transformation roles (banks, PE value creation, fund administration):**
+> AI and transformation professional with deep financial-services fluency: has designed an AI copilot for bank balance-sheet management and regulatory reporting (LCR, NSFR, capital, stress testing) and agentic workflows for PE/IB valuation, both governed so that deterministic, auditable engines compute every figure. Pairs this with founder-facing strategy work at Arnifi and an IIT Kanpur MBA.
+
+**Accuracy guardrail for every statement:** project status must match `01-candidate-profile.md` (FRBSM and FUND-OS are prototypes on synthetic data, TalentIQ is an internally tested beta, PE Agentic AI is in development). Never upgrade a project to "deployed", "live", "in production" or "used by clients".
 
 Statements labeled *[Used for: <company>_<role>]* were extracted from archived application drafts by `/setup` Path A. They are **phrasing references, never fact sources**: when drafting from one, every factual claim still comes from `01-candidate-profile.md` - a past tailored draft does not vouch for its own accuracy.
 

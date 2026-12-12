@@ -1,8 +1,9 @@
-%% Example CV - [YOUR_NAME]
+%% Master CV - Kumar Natrajan
 %% Comprehensive overview of all competencies, experience, and achievements.
 %% Use as a master reference when tailoring role-specific CVs.
 %%
-%% SETUP: Run /setup to populate this with your actual information.
+%% Built by /setup from documents/cv/Kumar_Natrajan_CV.pdf (2026-12-12).
+%% Keep project status accurate: prototype / internal beta / in development / deployed.
 %% Compile with: lualatex main_example.tex
 %% (pdflatex often fails on modern MiKTeX with fontawesome5 font-expansion errors.)
 
@@ -44,7 +45,7 @@
     linkcolor=blue,
     filecolor=magenta,
     urlcolor=blue,
-    pdftitle={[YOUR_NAME] - CV},
+    pdftitle={Kumar Natrajan - CV},
     % Keep pdfpagemode=UseNone: this block runs after moderncv's own
     % \AtEndPreamble (moderncv.cls sets pdfpagemode there), so a FullScreen
     % value here would win and open every CV in fullscreen presentation mode.
@@ -52,18 +53,16 @@
 }}
 \usepackage[scale=0.80]{geometry}
 \usepackage{import}
+\usepackage{needspace}
 
 % personal data
-\name{[First]}{[Last]}
-% If you have no address to list, DELETE this whole line. \address{}{}{} fails
-% with "There's no line here to end" on every moderncv version.
-\address{[Your Address, City, Country]}{}{}
-\phone[mobile]{[+XX XXXXXXXXXX]}
-\email{[your.email@example.com]}
+\name{Kumar}{Natrajan}
+\address{Dubai, UAE}{}{}
+\phone[mobile]{+971 55 904 6061}
+\email{natrajan@iitkalumni.org}
 % Print the URLs as visible text: a hyperlink's target URL is not in the PDF text layer, so an ATS sees only the link text.
 % One URL per row: moderncv cannot wrap inside an \extrainfo item, so two real-length URLs on one line overflow the page.
-% No GitHub (or LinkedIn) profile? Delete its row and the \\ between the two rows.
-\extrainfo{\urlstyle{same}\begin{tabular}[t]{@{}c@{}}\href{[https://linkedin.com/in/your-profile]}{\nolinkurl{[https://linkedin.com/in/your-profile]}}\\\href{[https://github.com/your-username]}{\nolinkurl{[https://github.com/your-username]}}\end{tabular}}
+\extrainfo{\urlstyle{same}\begin{tabular}[t]{@{}c@{}}\href{https://linkedin.com/in/kumarna23}{\nolinkurl{linkedin.com/in/kumarna23}} \textbullet{} \href{https://github.com/natrajankumar07-art}{\nolinkurl{github.com/natrajankumar07-art}}\\\href{https://kumar-natrajan-ai-transformation-strategy.b12sites.com}{\nolinkurl{kumar-natrajan-ai-transformation-strategy.b12sites.com}}\end{tabular}}
 
 \begin{document}
 
@@ -73,8 +72,8 @@
 %     PROFILE STATEMENT
 % ============================================================
 
-\vspace{6pt}
-\small{[Write a 3-5 line profile statement tailored to the role you're applying for. Focus on what makes you uniquely qualified. Example: "Data scientist with a PhD in [field] and X years of industry experience. Combines deep domain expertise in [domain] with strong applied machine learning and Python development skills. Experienced in developing end-to-end ML pipelines, from data ingestion to stakeholder-facing dashboards."]}
+\vspace{-4pt}
+\small{\textbf{AI Strategy \& Transformation | Enterprise \& Agentic AI | AI Governance | Financial Services \& FinTech.} AI strategy and transformation professional combining founder-facing business leadership, enterprise technology exposure and hands-on design of AI-enabled solutions. Translates business challenges into product requirements, commercial strategies and governed AI workflows. Brings an IIT Kanpur MBA, an engineering foundation and a track record of delivering USD 2.5M in net revenue at Schneider Electric.}
 
 % ============================================================
 %     CORE COMPETENCIES
@@ -83,17 +82,14 @@
 \section{Core Competencies}
 \vspace{1pt}
 \begin{itemize}
-
-\item \textbf{[Skill Category 1]}: [Specific skills, frameworks, tools. Be concrete.]
-
-\item \textbf{[Skill Category 2]}: [Specific skills, frameworks, tools.]
-
-\item \textbf{[Skill Category 3]}: [Specific skills, frameworks, tools.]
-
-\item \textbf{[Skill Category 4]}: [Domain expertise, methods, approaches.]
-
-\item \textbf{[Skill Category 5]}: [Tools, platforms, software.]
-
+\item \textbf{AI Strategy \& Transformation}: opportunity assessment; prioritization; adoption roadmaps; workflow redesign
+\item \textbf{Enterprise AI \& Agentic Systems}: LLM applications; agentic workflows; orchestration; tool integration
+\item \textbf{AI Governance \& Responsible AI}: human-in-the-loop controls; auditability; validation; architectural guardrails
+\item \textbf{Business \& Operating Model Transformation}: business-model design; process and commercial transformation
+\item \textbf{Financial Services \& FinTech}: banking operations; regulatory reporting; fund administration; PE/IB valuation
+\item \textbf{Product \& Strategic Execution}: discovery and requirements; stakeholder management; cross-functional delivery
+\item \textbf{Commercial Strategy \& Market Entry}: GTM; ICP; positioning; revenue, pipeline and CAC management
+\item \textbf{Technical}: Claude / Anthropic API, Claude Code, agentic workflow design, API integration; working knowledge of Python, FastAPI, React, PostgreSQL and GitHub Actions CI; Salesforce CRM, Microsoft Office
 \end{itemize}
 
 % ============================================================
@@ -104,33 +100,76 @@
 \vspace{3pt}
 \begin{itemize}
 
-% --- Most Recent Role ---
-\item{\cventry{[YYYY-Present]}{[Job Title]}{[Company]}{[City, Country]}{}{\vspace{1pt}
+\item{\cventry{Jul 2025 - Present}{Manager, Founder's Office \& Strategic Direction | AI Transformation}{Arnifi}{Dubai, UAE}{}{\vspace{1pt}
+\textit{AI-powered global business-setup, compliance and EOR platform serving 1,100+ companies across 10+ jurisdictions.}
 \begin{itemize}
-    \item {[Achievement or responsibility 1 - be specific, use numbers where possible]}
-    \item {[Achievement or responsibility 2]}
-    \item {[Achievement or responsibility 3]}
-    \item {[Achievement or responsibility 4]}
+    \item Identify and prioritize AI and automation use cases by assessing commercial and operational workflows, and translate them into implementation plans.
+    \item Evaluate business models, revenue models and market-entry economics with founders and clients across the UAE, Saudi Arabia, USA and India, and manage revenue, pipeline, CAC, conversion and retention metrics.
+    \item Convert business problems into product concepts, requirements and workflows and coordinate developers and stakeholders through implementation, including SimpliFinance's accounting, VAT, reporting and BI workflows.
+    \item Contributed to UAE market entry for SimpliFinance, a WhatsApp-enabled finance-function platform, defining its ICP, segmentation, positioning, value proposition and SME commercialization plan.
+    \item Shaped the business model and technology-enabled care-services concept for Khidmat, a venture with \mbox{MOHRE-licensed} Tadbeer centres, built on trust, transparency and process simplification.
+    \item Partnered with the co-founder of Simplifi-IQ, a UAE/KSA technology consultancy, to translate client business problems into AI- and automation-enabled solutions.
 \end{itemize}}}
 
 \vspace{3pt}
 
-% --- Previous Role ---
-\item{\cventry{[YYYY-YYYY]}{[Job Title]}{[Company]}{[City, Country]}{}{\vspace{1pt}
+\item{\cventry{May 2024 - Jul 2024}{Summer Management Trainee (MBA Internship)}{Voltas (UMPESL)}{Shahjahanpur, India}{}{\vspace{1pt}
 \begin{itemize}
-    \item {[Achievement or responsibility 1]}
-    \item {[Achievement or responsibility 2]}
-    \item {[Achievement or responsibility 3]}
+    \item Diagnosed \textbf{revenue leakage} in Tier-2/3 consumer-durables sales and after-sales funnels by mapping end-to-end processes and interviewing \textbf{25+ customers}; supported sales forecasting with trend and seasonality analysis.
 \end{itemize}}}
 
 \vspace{3pt}
 
-% --- Earlier Role ---
-\item{\cventry{[YYYY-YYYY]}{[Job Title]}{[Company]}{[City, Country]}{}{\vspace{1pt}
+\enlargethispage{2\baselineskip}
+\item{\cventry{Jan 2022 - Feb 2023}{Manager - Services}{Schneider Electric}{Gurugram, India}{}{\vspace{1pt}
 \begin{itemize}
-    \item {[Achievement or responsibility 1]}
-    \item {[Achievement or responsibility 2]}
+    \item Generated \textbf{USD 2.5M in net revenue} and beat sales targets by \textbf{15.6\%} by directing complex service projects end to end through sales strategy, client acquisition and cross-functional coordination.
+    \item Led a \textbf{7--8-engineer team} with full delivery accountability, sustaining \textbf{95\% within-SLA} resolution across enterprise accounts in \textbf{India, Singapore and Malaysia}.
+    \item Reduced service turnaround time by identifying and removing workflow inefficiencies.
+    \item \textit{Pre-Sales Engineering Intern (Feb 2020 - Jul 2020):} improved \textbf{cost-estimation accuracy by 25\%} on competitive bids by breaking down RFPs and cost components.
 \end{itemize}}}
+
+\end{itemize}
+
+% ============================================================
+%     INDEPENDENT PROJECTS
+% ============================================================
+
+\section{Independent AI Solution Design \& Transformation Projects}
+\vspace{1pt}
+\begin{itemize}
+
+\item{\cventry{Jun 2026 - Jul 2026}{FRBSM: AI Copilot for Bank Balance-Sheet Management \& Regulatory Reporting}{}{}{}{\vspace{1pt}
+\textit{Prototype on synthetic data with demo; I defined product and architecture; build AI-directed (Claude) and tested.}
+\begin{itemize}
+    \item Designed a governed AI copilot in which \textbf{deterministic Python engines compute every regulatory figure} (LCR, NSFR, capital ratios, stress results) and the LLM only interprets and orchestrates, so no reported number is model-generated.
+    \item Embedded auditability through \textbf{15 typed, read-only tools} in one schema-validated registry (Anthropic tool-use API), mandatory \textbf{human review} of AI output, an evidence timeline and \textbf{SHA-256 hashing} of engine inputs and outputs.
+    \item Delivered the build in eight validated epics (\textbf{FastAPI backend with 55 routes across 9 domains}, React frontend, \textbf{65-table PostgreSQL schema}, \textbf{531 passing unit tests}) by reviewing and testing each AI-assisted stage.
+\end{itemize}}}
+
+\item{\cventry{2026 - Present}{FUND-OS: AI-Assisted Fund Administration \& Investor Operations Platform}{}{}{}{\vspace{1pt}
+\textit{Clickable prototype on synthetic data (Emergent); scripted Copilot (no live AI model); no live transactions or validated fund accounting claimed.}
+\begin{itemize}
+    \item Framed fragmented private-markets operations as one platform by mapping \textbf{capital-call, distribution and reconciliation} workflows across GP, LP and fund-administrator workspaces, and prototyped the workbench: capital calls from draft through approval to simulated completion, distributions, reconciliation, exception management and audit history.
+    \item Designed operational-risk controls (\textbf{maker-checker approval} that blocks self-approval; exception flags for overdue KYC and unverified bank-instruction changes) and scoped \textbf{AI-assisted exception triage}.
+\end{itemize}}}
+
+\item{\cventry{2026 - Present}{Private Equity Agentic AI: Agentic AI Platform for PE \& IB Workflows}{}{}{}{\vspace{1pt}
+\textit{Product in development; built through AI-assisted development (Claude Code).}
+\begin{itemize}
+    \item Designing \textbf{agentic workflow orchestration} for five PE/IB analyses (three-statement, DCF, LBO, comparables, M\&A accretion/dilution) through routing, planning, execution and validation stages.
+    \item Set the governance rule that a \textbf{pinned, SHA-256-verified calculation engine} computes every figure while the AI layer only routes, collects inputs and reports, backed by validation gates, audit trails and a \textbf{human decision gate}.
+\end{itemize}}}
+
+\item{\cventry{2026 - Present}{TalentIQ: AI-Powered Talent Intelligence Platform}{}{}{}{\vspace{1pt}
+\textit{Internally tested beta (Claude Code, B12), preparing for first external users; AI agents at prototype stage.}
+\begin{itemize}
+    \item Addressed hiring's reliance on job titles and CV keywords by building candidate and employer journeys for \textbf{capability-based, consent-driven discovery}, from CV processing and granular consent to shortlisting and introduction requests, with \textbf{hiring decisions kept human-led}.
+    \item Architected the platform on Supabase (data models, authentication, database policies) and validated end-to-end journeys with automated tests.
+\end{itemize}}}
+
+\item{\textbf{Three-Statement + DCF Valuation Plugin for Claude} (Jun 2026): packaged an integrated forecast, scenario switch and DCF/WACC valuation as a reusable Claude skill, enforcing balance checks every period.}
+\item{\textbf{Automated Derivatives Strategy Advisor, MBA Capstone} (May 2024 - Aug 2024): built an \textbf{AI-powered decision-support tool} on Zerodha Kite APIs that classifies market regimes (OI, PCR, India VIX) and maps them to a 15+ strategy playbook with automated payoff modeling and \textbf{risk controls}.}
 
 \end{itemize}
 
@@ -138,60 +177,30 @@
 %     EDUCATION
 % ============================================================
 
+\enlargethispage{3\baselineskip}
 \section{Education}
 \vspace{1pt}
 \begin{itemize}
-
-\item{\cventry{[YYYY-YYYY]}{[Degree] in [Field]}{[Institution]}{[City, Country]}{}{\vspace{1pt}
-Thesis: ``[Thesis Title].'' [Brief description of research focus.]
-}}
-
-\vspace{3pt}
-
-\item{\cventry{[YYYY-YYYY]}{[Degree] in [Field]}{[Institution]}{[City, Country]}{}{\vspace{1pt}
-[Brief description or key topics.]
-}}
-
+\item{\cventry{Jul 2023 - Jul 2025}{MBA, General Management}{Indian Institute of Technology (IIT) Kanpur}{Kanpur, India}{}{}}
+\item{\cventry{Jul 2017 - Jul 2021}{B.Tech, Electrical Engineering}{Punjab Engineering College (PEC)}{Chandigarh, India}{}{}}
 \end{itemize}
 
 % ============================================================
 %     LANGUAGES
 % ============================================================
 
-\section{Languages}
+% ============================================================
+%     ACHIEVEMENTS & CERTIFICATIONS
+% ============================================================
+
+\section{Achievements, Certifications \& Languages}
 \vspace{1pt}
 \begin{itemize}
-\item {[Language 1] (native), [Language 2] (fluent), [Language 3] (intermediate).}
+\item{\textbf{Achievements:} Named Employee of the Year for revenue contribution, Schneider Electric (Jan 2023); selected from \textbf{160+ candidates} for IIT Kanpur's international joint MBA program in the United States with a \textbf{USD 6,500 scholarship}; earned an admission offer to Johns Hopkins University's MS in Engineering Management.}
+\item{\textbf{Certifications:} Google Project Management; Lean Six Sigma Green Belt (KPMG); Salesforce Sales Operations; Corporate Finance Fundamentals (CFI).}
+\item{\textbf{Languages:} English (professional fluency), Hindi (native).}
+\item{\textbf{References:} Available upon request.}
 \end{itemize}
 
-% ============================================================
-%     PUBLICATIONS (optional)
-% ============================================================
-
-\section{Publications}
-\vspace{1pt}
-\begin{itemize}
-\item {[Author(s)] ([Year]). [Title]. [Journal/Conference]. \href{[DOI_URL]}{DOI link}}
-\end{itemize}
-
-% ============================================================
-%     HONORS AND AWARDS (optional)
-% ============================================================
-
-\section{Honors and Awards}
-\vspace{1pt}
-\begin{itemize}
-\item{\textbf{[Award Name]} -- [Event/Organization] ([Year]).}
-\end{itemize}
-
-% ============================================================
-%     REFERENCES
-% ============================================================
-
-\section{References}
-\vspace{1pt}
-\begin{itemize}
-\item{Available upon request.}
-\end{itemize}
 
 \end{document}
