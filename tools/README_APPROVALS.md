@@ -5,10 +5,10 @@ anything can be handed off for submission. This file documents the design, the
 security model and the operating procedures for `tools/app_package.py` and
 `tools/approval_store.py`, driven by `/package`, `/approve` and `/reject`.
 
-**Release status.** Phases 1-2 (packaging, approval store, audit log) are
-implemented and tested offline. The review email (phase 3) and the manual
-submission handoff (phase 4) are not implemented: nothing in this workflow sends
-email or submits an application. `/scrape`, `/rank` and `/apply` are unchanged.
+**Release status.** Phases 1-2 (packaging, approval store, audit log) and the
+phase 3 **dry-run** review email are implemented and tested offline. Creating a
+Gmail draft, sending, and the manual submission handoff (phase 4) are not
+implemented: nothing in this workflow sends email or submits an application. `/scrape`, `/rank` and `/apply` are unchanged.
 The LinkedIn portal stays `enabled: false`, and no NaukriGulf automation exists.
 
 ## Lifecycle
@@ -36,6 +36,7 @@ replying never counts: approval exists only as a recorded `approve` decision.
 | `cv.pdf`, `cover_letter.pdf` | the compiled, verified documents |
 | `answers.json` | proposed answers, each `proposed` with a profile source, or `needs_input` |
 | `declarations.json` | questions only the user may answer, all `requires_confirmation: true`, `final: false` |
+| `review.json` | what the review email shows: location, employment type, salary, posting date, deadline, vacancy verification (`open`/`likely_closed`/`unverified`; a `closed` vacancy is refused), work authorization and sponsorship, fit score, explanation, strengths, gaps, risks |
 | `manifest.json` | canonical JSON: package id, version, employer, role, vacancy URL/id/key, posting fingerprint, SHA-256 of every file |
 | `manifest.sha256` | SHA-256 of the canonical manifest: **the package hash** |
 
@@ -89,7 +90,7 @@ out of scope for this release.
 ## Audit log: tamper-evident, not tamper-proof
 
 Every event (`prepared`, `token_issued`, `approval_failed`, `token_revoked`,
-`approved`, `rejected`, `expired`, `invalidated`, `backup`, `restored`) is an
+`approved`, `rejected`, `expired`, `invalidated`, `review_rendered`, `backup`, `restored`) is an
 append-only row whose hash covers its content and the previous row's hash.
 `verify-chain` recomputes the chain and reports the first broken row.
 
@@ -122,10 +123,25 @@ python3 tools/approval_store.py restore ~/Backups/ai-job-search/approvals/approv
   damaged file as evidence, compare it with the newest good backup, restore, and
   re-issue codes for packages still pending.
 
+## Review email (phase 3)
+
+`tools/review_email.py render <package_id> --version N --out <dir>` builds the
+email only from the package's hashed files and its store record, and writes
+`review.html`, `review.txt` and `review.eml` (CV and cover letter attached) to a
+directory outside the repository. The tool has no network code. A dry run issues
+no approval code; its code slot holds `DRY-RUN-NO-CODE-ISSUED`, so the file can
+never approve anything. Third-party text is HTML-escaped and stripped of invisible
+characters; the email has no images, scripts, remote content or document links;
+the only link is the official application URL, shown as itself. Each render is
+recorded as a `review_rendered` audit event with the `.eml` SHA-256. The recipient
+comes from `approvals/config.json` (`{"review_email": "..."}`, gitignored) or `--to`.
+
 ## Not implemented yet (later phases, separate authorization)
 
-- **Phase 3, review email:** rendered locally, dry-run `.eml` first, then a Gmail
-  draft to the review address, sending only after explicit authorization.
+- **Phase 3, delivery:** a Gmail draft to the review address carrying a real
+  approval code, then sending, each only after explicit authorization. Note that
+  the Gmail connector passes the email body, and so the code, through the agent's
+  session transcript.
 - **Phase 4, manual handoff:** immediately before handing a package over, the
   vacancy is re-verified; the handoff stops if the posting is closed, likely
   closed, changed (strict: any difference in the normalized posting text),

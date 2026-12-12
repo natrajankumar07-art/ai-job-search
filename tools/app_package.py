@@ -3,13 +3,15 @@
 
 Run: python3 tools/app_package.py build --company C --role R --vacancy-url URL
          --posting posting.md --cv cv.pdf --cover cover.pdf
-         --answers answers.json --declarations declarations.json
+         --answers answers.json --declarations declarations.json --review review.json
      python3 tools/app_package.py verify <package_dir>
 
 A package is one version of everything the user is asked to approve for one
 vacancy: the cleaned posting text, the tailored CV and cover letter PDFs, the
-proposed application answers, and the declarations that need the user's own
-answer. `build` copies them into
+proposed application answers, the declarations that need the user's own
+answer, and review.json: the fit evaluation and vacancy facts the review email
+shows (fit score, strengths, gaps, risks, location, employment type, salary,
+posting date, deadline, verification status, work authorization). `build` copies them into
 documents/applications/<company>_<role>/package/v<N>/ (gitignored), writes a
 canonical manifest of every file's SHA-256, and prints the package hash: the
 SHA-256 of that canonical manifest. Any byte change to any file therefore
@@ -67,7 +69,8 @@ SENSITIVE_CATEGORIES = frozenset({
 # Ordinary answers grounded in the candidate profile.
 ANSWER_CATEGORIES = frozenset({"motivation", "experience", "skills", "education", "profile_fact", "other"})
 
-PACKAGE_FILES = ("posting.md", "cv.pdf", "cover_letter.pdf", "answers.json", "declarations.json")
+PACKAGE_FILES = ("posting.md", "cv.pdf", "cover_letter.pdf", "answers.json", "declarations.json", "review.json")
+VERIFICATION_STATUSES = ("open", "likely_closed", "unverified")
 MANIFEST = "manifest.json"
 MANIFEST_HASH = "manifest.sha256"
 
@@ -195,6 +198,74 @@ def validate_declarations(data) -> dict:
     return {"declarations": out}
 
 
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _opt_text(value, what: str):
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise PackageError(f"review.{what} must be text or null")
+    return value.strip() or None
+
+
+def _text_list(value, what: str) -> list:
+    if not isinstance(value, list) or not all(isinstance(v, str) and v.strip() for v in value):
+        raise PackageError(f"review.{what} must be a list of non-empty strings")
+    return [v.strip() for v in value]
+
+
+def validate_review(data) -> dict:
+    """Fit evaluation and vacancy facts shown in the review email; never invented here."""
+    if not isinstance(data, dict):
+        raise PackageError("review.json must be an object")
+    for key in ("posted_date", "deadline"):
+        value = data.get(key)
+        if value is not None and not (isinstance(value, str) and _DATE.match(value)):
+            raise PackageError(f"review.{key} must be YYYY-MM-DD or null (never guessed)")
+    verification = data.get("verification")
+    if not isinstance(verification, dict):
+        raise PackageError("review.verification is required")
+    v_status = _text(verification.get("status"))
+    if v_status == "closed":
+        raise PackageError("review.verification.status is closed: a closed vacancy is never packaged")
+    if v_status not in VERIFICATION_STATUSES:
+        raise PackageError(f"review.verification.status must be one of {list(VERIFICATION_STATUSES)}")
+    if not _text(verification.get("checked_at")) or not _text(verification.get("method")):
+        raise PackageError("review.verification needs checked_at and method")
+    auth = data.get("work_authorization")
+    if not isinstance(auth, dict) or not _text(auth.get("country")) or not _text(auth.get("status")):
+        raise PackageError("review.work_authorization needs country and status")
+    sponsorship = auth.get("sponsorship_required")
+    if sponsorship not in (True, False, None):
+        raise PackageError("review.work_authorization.sponsorship_required must be true, false or null")
+    fit = data.get("fit")
+    if not isinstance(fit, dict):
+        raise PackageError("review.fit is required")
+    score = fit.get("score")
+    if not isinstance(score, int) or isinstance(score, bool) or not 0 <= score <= 100:
+        raise PackageError("review.fit.score must be a whole number 0-100")
+    if not _text(fit.get("explanation")):
+        raise PackageError("review.fit.explanation is required")
+    return {
+        "location": _opt_text(data.get("location"), "location"),
+        "employment_type": _opt_text(data.get("employment_type"), "employment_type"),
+        "salary": _opt_text(data.get("salary"), "salary"),
+        "posted_date": data.get("posted_date"),
+        "deadline": data.get("deadline"),
+        "verification": {"status": v_status, "checked_at": _text(verification.get("checked_at")),
+                         "method": _text(verification.get("method"))},
+        "work_authorization": {"country": _text(auth.get("country")), "status": _text(auth.get("status")),
+                               "sponsorship_required": sponsorship,
+                               "posting_says": _opt_text(auth.get("posting_says"), "work_authorization.posting_says")},
+        "fit": {"score": score, "verdict": _opt_text(fit.get("verdict"), "fit.verdict"),
+                "explanation": _text(fit.get("explanation")),
+                "strengths": _text_list(fit.get("strengths", []), "fit.strengths"),
+                "gaps": _text_list(fit.get("gaps", []), "fit.gaps"),
+                "risks": _text_list(fit.get("risks", []), "fit.risks")},
+    }
+
+
 def _check_pdf(path: Path, what: str) -> None:
     try:
         with open(path, "rb") as handle:
@@ -219,7 +290,7 @@ def next_version(package_root: Path) -> int:
 
 
 def build(*, company: str, role: str, vacancy_url: str, posting: Path, cv: Path, cover: Path,
-          answers: Path, declarations: Path, vacancy_id: str = "", applications_dir: Path | None = None,
+          answers: Path, declarations: Path, review: Path, vacancy_id: str = "", applications_dir: Path | None = None,
           now: datetime | None = None) -> dict:
     company, role, vacancy_url = _text(company), _text(role), _text(vacancy_url)
     if not company or not role:
@@ -236,6 +307,7 @@ def build(*, company: str, role: str, vacancy_url: str, posting: Path, cv: Path,
     _check_pdf(Path(cover), "cover")
     answers_doc = validate_answers(_load_json(answers, "answers"))
     declarations_doc = validate_declarations(_load_json(declarations, "declarations"))
+    review_doc = validate_review(_load_json(review, "review"))
 
     vacancy_key = make_key(company, role, vacancy_url)
     pid = package_id(vacancy_key)
@@ -251,6 +323,7 @@ def build(*, company: str, role: str, vacancy_url: str, posting: Path, cv: Path,
         "cover_letter.pdf": Path(cover).read_bytes(),
         "answers.json": json.dumps(answers_doc, indent=2, ensure_ascii=False).encode("utf-8") + b"\n",
         "declarations.json": json.dumps(declarations_doc, indent=2, ensure_ascii=False).encode("utf-8") + b"\n",
+        "review.json": json.dumps(review_doc, indent=2, ensure_ascii=False).encode("utf-8") + b"\n",
     }
     for name, data in contents.items():
         _write_readonly(target / name, data)
@@ -318,7 +391,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     sub = parser.add_subparsers(dest="command", required=True)
     b = sub.add_parser("build", help="build the next package version")
-    for flag in ("--company", "--role", "--vacancy-url", "--posting", "--cv", "--cover", "--answers", "--declarations"):
+    for flag in ("--company", "--role", "--vacancy-url", "--posting", "--cv", "--cover", "--answers", "--declarations", "--review"):
         b.add_argument(flag, required=True)
     b.add_argument("--vacancy-id", default="")
     v = sub.add_parser("verify", help="recompute and check a package's hash")
@@ -329,7 +402,7 @@ def main(argv: list[str] | None = None) -> int:
             result = build(company=args.company, role=args.role, vacancy_url=args.vacancy_url,
                            posting=Path(args.posting), cv=Path(args.cv), cover=Path(args.cover),
                            answers=Path(args.answers), declarations=Path(args.declarations),
-                           vacancy_id=args.vacancy_id)
+                           review=Path(args.review), vacancy_id=args.vacancy_id)
             print(json.dumps({k: result[k] for k in ("package_id", "version", "package_hash", "path")}, ensure_ascii=True))
             return 0
         result = verify(Path(args.package_dir))
