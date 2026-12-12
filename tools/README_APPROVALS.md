@@ -1,0 +1,134 @@
+# Application approval workflow
+
+Every application package is reviewed and explicitly approved by the user before
+anything can be handed off for submission. This file documents the design, the
+security model and the operating procedures for `tools/app_package.py` and
+`tools/approval_store.py`, driven by `/package`, `/approve` and `/reject`.
+
+**Release status.** Phases 1-2 (packaging, approval store, audit log) are
+implemented and tested offline. The review email (phase 3) and the manual
+submission handoff (phase 4) are not implemented: nothing in this workflow sends
+email or submits an application. `/scrape`, `/rank` and `/apply` are unchanged.
+The LinkedIn portal stays `enabled: false`, and no NaukriGulf automation exists.
+
+## Lifecycle
+
+```
+/apply (unchanged) -> /package -> prepared -> issue code -> pending_approval
+                                                   |-> approve (terminal) -> approved
+                                                   |-> reject            -> rejected
+                                                   |-> no decision       -> approval_expired (re-issue allowed)
+any file or posting change ------------------------> invalidated (rebuild as v<N+1>)
+new version built for the same vacancy ------------> older versions superseded
+```
+
+A package with no decision stays pending. Opening an email, clicking a link or
+replying never counts: approval exists only as a recorded `approve` decision.
+
+## Package and hash
+
+`app_package.py build` writes `documents/applications/<company>_<role>/package/v<N>/`
+(gitignored), files read-only:
+
+| File | Content |
+|---|---|
+| `posting.md` | the cleaned posting text from `/apply` (posting_guard output) |
+| `cv.pdf`, `cover_letter.pdf` | the compiled, verified documents |
+| `answers.json` | proposed answers, each `proposed` with a profile source, or `needs_input` |
+| `declarations.json` | questions only the user may answer, all `requires_confirmation: true`, `final: false` |
+| `manifest.json` | canonical JSON: package id, version, employer, role, vacancy URL/id/key, posting fingerprint, SHA-256 of every file |
+| `manifest.sha256` | SHA-256 of the canonical manifest: **the package hash** |
+
+`verify` recomputes everything from disk and does not trust `manifest.sha256`.
+Any byte change to any file, an extra file, or a non-canonical manifest fails.
+
+## Declarations are never auto-finalized
+
+Categories `personal`, `legal`, `eligibility`, `work_authorization`,
+`visa_sponsorship`, `salary`, `criminal_background`, `consent`,
+`disability_diversity`, `relocation`, `prior_application`, `references` and
+`other_sensitive` can only appear in `declarations.json`. The builder refuses
+them in `answers.json`, refuses any declaration that claims `final: true`, and
+`approve` refuses to complete until the user has typed an answer for every
+declaration. A proposed answer is shown as "not final". The user's answers are
+bound into the decision hash.
+
+## Approval codes
+
+- `secrets.token_urlsafe(32)`: 256 random bits, single-use, default expiry 7 days
+  (`--ttl-days`, 1-30).
+- Stored only as `HMAC-SHA256(key=code, msg=canonical{package_id, version, package_hash})`.
+  A code therefore verifies only for that exact package version and hash; compared
+  with `hmac.compare_digest`.
+- The code itself is never written to the database, the audit log, stdout or an
+  error message. `issue` writes it to `approvals/outbox/<package_id>-v<N>.code`
+  (mode 0600, gitignored) for the phase 3 email step to consume.
+- Five wrong codes revoke the code. Issuing a new code revokes the previous one.
+- `approve` re-hashes the package first; a mismatch invalidates the package and
+  the approval is refused.
+
+## Security model (what local approval does and does not prove)
+
+Local approval verifies **possession of the emailed code by someone using this
+machine account in an interactive terminal**. It depends on:
+
+1. **The local macOS account.** Anyone who can use your logged-in account can run
+   the approval prompt. Lock the screen; keep FileVault on.
+2. **The review mailbox** (`natrajan@iitkalumni.org`). The code travels by email;
+   anyone who reads that mailbox before the code is used or expires holds it.
+3. **The terminal-only rule.** `approve` reads the code from a hidden prompt and
+   refuses to run when stdin or stdout is not a terminal. An agent's shell tool has
+   no terminal, so an agent cannot approve, even though the Gmail connector could
+   let it read the review email. Agents are also instructed never to read the code
+   file or the review email's code.
+
+It does not prove identity beyond that, and it is not a substitute for account
+security. A hosted signed-link interface would need its own authentication and is
+out of scope for this release.
+
+## Audit log: tamper-evident, not tamper-proof
+
+Every event (`prepared`, `token_issued`, `approval_failed`, `token_revoked`,
+`approved`, `rejected`, `expired`, `invalidated`, `backup`, `restored`) is an
+append-only row whose hash covers its content and the previous row's hash.
+`verify-chain` recomputes the chain and reports the first broken row.
+
+This makes edits, deletions and reordering **evident**. It does **not** make them
+impossible: anyone with write access to `approvals/approvals.db` can rewrite the
+entire chain consistently. Off-machine backups, whose head hash you can compare
+against the live chain, are what make such a rewrite detectable.
+
+## Backup and recovery
+
+```bash
+python3 tools/approval_store.py verify-chain          # before and after anything unusual
+python3 tools/approval_store.py backup                # -> ~/Backups/ai-job-search/approvals/
+python3 tools/approval_store.py backup --dest /Volumes/<drive>/approvals --keep 30
+python3 tools/approval_store.py restore ~/Backups/ai-job-search/approvals/approvals-<UTC>.db
+```
+
+> **Windows:** run these tools as `python`, not `python3`.
+
+- **Backup** refuses a broken chain, takes a consistent SQLite snapshot (safe while
+  in use), writes a `.sha256` sidecar, keeps the newest 30, and refuses any
+  destination inside the repository. Run it after each approval session; Time
+  Machine also covers the default location. For tamper evidence, copy snapshots
+  off the machine periodically.
+- **Recovery** (`restore`) checks the sidecar checksum and the backup's own chain,
+  copies the current database to `approvals.db.pre-restore-<UTC>`, then replaces it
+  and records a `restored` event. Events after the backup are lost from the live
+  log but remain in the pre-restore copy for investigation.
+- **If `verify-chain` fails:** stop approving; do not issue new codes. Back up the
+  damaged file as evidence, compare it with the newest good backup, restore, and
+  re-issue codes for packages still pending.
+
+## Not implemented yet (later phases, separate authorization)
+
+- **Phase 3, review email:** rendered locally, dry-run `.eml` first, then a Gmail
+  draft to the review address, sending only after explicit authorization.
+- **Phase 4, manual handoff:** immediately before handing a package over, the
+  vacancy is re-verified; the handoff stops if the posting is closed, likely
+  closed, changed (strict: any difference in the normalized posting text),
+  unreachable or cannot be verified. The user submits through the employer's
+  official channel and records the result and reference number. The
+  `submissions` table already enforces one submitted application per vacancy.

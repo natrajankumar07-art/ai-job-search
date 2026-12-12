@@ -219,6 +219,10 @@ REQUIRED_IGNORE_RULES = [
     "documents/interview/**",
     "job_search_tracker.csv",
     "gmail_sync/",
+    # Approval workflow (tools/approval_store.py): package records, approval
+    # verifiers, the outbox code files and the audit log. The packages
+    # themselves sit under documents/applications/**, already covered above.
+    "approvals/",
     "reports/",
     "upskill/*.md",
     # Depth-independent twin of the rule above. The upskill *skill* resolves
