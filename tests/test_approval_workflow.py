@@ -20,8 +20,18 @@ sys.path.insert(0, str(REPO / "tools"))
 
 import app_package  # noqa: E402
 import approval_store as store  # noqa: E402
+import review_email  # noqa: E402
 
 T0 = datetime(2026, 12, 12, 10, 0, 0, tzinfo=timezone.utc)
+REVIEW = {
+    "location": "Dubai, UAE", "employment_type": "full_time", "salary": None,
+    "posted_date": "2026-12-10", "deadline": None,
+    "verification": {"status": "open", "checked_at": "2026-12-12T09:00:00Z", "method": "employer careers page"},
+    "work_authorization": {"country": "United Arab Emirates", "status": "new employer must sponsor the employment visa",
+                           "sponsorship_required": True, "posting_says": None},
+    "fit": {"score": 82, "verdict": "strong fit", "explanation": "AI strategy role matching the Arnifi scope.",
+            "strengths": ["AI transformation ownership"], "gaps": ["Fewer years than asked"], "risks": ["Deadline unknown"]},
+}
 PDF = b"%PDF-1.7\n%test\n"
 
 
@@ -46,6 +56,7 @@ class Workspace(unittest.TestCase):
                              "answer": "Because of the AI roadmap.", "source": "01-candidate-profile.md"}])
         self.write_declarations([{"id": "visa", "question": "Do you need sponsorship?", "category": "visa_sponsorship",
                                   "proposed_answer": "Yes", "basis": "CLAUDE.md"}])
+        self.write_review(REVIEW)
         self.db = self.tmp / "state" / "approvals.db"
         self.conn = store.connect(self.db)
         self.outbox = self.tmp / "outbox"
@@ -61,11 +72,14 @@ class Workspace(unittest.TestCase):
     def write_declarations(self, items):
         (self.inputs / "declarations.json").write_text(json.dumps({"declarations": items}), encoding="utf-8")
 
+    def write_review(self, data):
+        (self.inputs / "review.json").write_text(json.dumps(data), encoding="utf-8")
+
     def build(self, now=T0, **overrides):
         args = dict(company="Acme Corp", role="AI Strategy Manager", vacancy_url="https://careers.acme.example/jobs/123",
                     posting=self.inputs / "posting.md", cv=self.inputs / "cv.pdf", cover=self.inputs / "cover.pdf",
                     answers=self.inputs / "answers.json", declarations=self.inputs / "declarations.json",
-                    applications_dir=self.apps, now=now)
+                    review=self.inputs / "review.json", applications_dir=self.apps, now=now)
         args.update(overrides)
         return app_package.build(**args)
 
@@ -382,6 +396,98 @@ class CliTests(Workspace):
         new_code = Path(json.loads(outputs[-1])["code_file"]).read_text(encoding="ascii").strip()
         self.assertNotIn(new_code, joined)
         self.conn = store.connect(self.db)
+
+
+class ReviewDataTests(Workspace):
+    def test_closed_vacancy_is_never_packaged(self):
+        self.write_review({**REVIEW, "verification": {**REVIEW["verification"], "status": "closed"}})
+        with self.assertRaisesRegex(app_package.PackageError, "closed"):
+            self.build()
+
+    def test_dates_are_never_guessed(self):
+        self.write_review({**REVIEW, "deadline": "soon"})
+        with self.assertRaisesRegex(app_package.PackageError, "YYYY-MM-DD"):
+            self.build()
+
+    def test_fit_score_bounds(self):
+        for score in (-1, 101, 80.5, True, "82"):
+            with self.subTest(score=score):
+                self.write_review({**REVIEW, "fit": {**REVIEW["fit"], "score": score}})
+                with self.assertRaises(app_package.PackageError):
+                    self.build()
+
+    def test_review_changes_the_hash(self):
+        a = self.build()
+        self.write_review({**REVIEW, "salary": "AED 40,000/month"})
+        b = self.build(applications_dir=self.tmp / "other")
+        self.assertNotEqual(a["package_hash"], b["package_hash"])
+
+
+class ReviewEmailTests(Workspace):
+    TO = "review@example.com"
+
+    def render(self, built=None, **kw):
+        built = built or self.registered()
+        out = self.tmp / "out"
+        return built, review_email.render(self.conn, built["package_id"], built["version"], out, to=kw.get("to", self.TO))
+
+    def test_dry_run_contains_every_required_field(self):
+        built, info = self.render()
+        self.assertFalse(info["sent"])
+        text = Path(info["files"]["review.txt"]).read_text(encoding="utf-8")
+        for needle in ("Acme Corp", "AI Strategy Manager", "https://careers.acme.example/jobs/123", "Dubai, UAE",
+                       "full_time", "Salary: Not stated", "Posted: 2026-12-10", "Deadline: Not stated",
+                       "open (checked 2026-12-12T09:00:00Z", "United Arab Emirates", "Sponsorship: Required",
+                       "82/100", "AI strategy role matching", "AI transformation ownership", "Fewer years than asked",
+                       "Deadline unknown", "Why us?", "Do you need sponsorship?", "Proposed, not final",
+                       "cv.pdf", "cover_letter.pdf", built["package_hash"], "Lead   AI adoption.",
+                       "does NOT approve anything"):
+            self.assertIn(needle, text)
+
+    def test_eml_has_both_pdfs_and_no_code(self):
+        built, info = self.render()
+        import email
+        msg = email.message_from_bytes(Path(info["files"]["review.eml"]).read_bytes())
+        self.assertEqual(msg["To"], self.TO)
+        self.assertEqual(msg["X-AI-Job-Search-Dry-Run"], "true")
+        names = sorted(part.get_filename() for part in msg.walk() if part.get_filename())
+        self.assertEqual(names, ["cover_letter.pdf", "cv.pdf"])
+        self.assertEqual(self.conn.execute("SELECT COUNT(*) FROM approvals").fetchone()[0], 0)
+        self.assertIn(review_email.DRY_RUN_CODE, Path(info["files"]["review.txt"]).read_text(encoding="utf-8"))
+
+    def test_html_escapes_third_party_text_and_has_no_remote_content(self):
+        (self.inputs / "posting.md").write_text('<script>alert(1)</script><img src="http://x/y.png"> Apply', encoding="utf-8")
+        _, info = self.render()
+        page = Path(info["files"]["review.html"]).read_text(encoding="utf-8")
+        self.assertNotIn("<script", page)
+        self.assertNotIn("<img", page)
+        self.assertIn("&lt;script&gt;", page)
+        hrefs = __import__("re").findall(r'href="([^"]+)"', page)
+        self.assertEqual(hrefs, ["https://careers.acme.example/jobs/123"])
+
+    def test_refuses_changed_rejected_or_bad_targets(self):
+        built = self.registered()
+        self.tamper(built)
+        with self.assertRaisesRegex(review_email.ReviewError, "invalidated"):
+            self.render(built)
+        built = self.registered()
+        store.reject(self.conn, built["package_id"], built["version"], now=T0)
+        with self.assertRaisesRegex(review_email.ReviewError, "rejected"):
+            self.render(built)
+        built = self.registered()
+        with self.assertRaisesRegex(review_email.ReviewError, "outside the repository"):
+            review_email.render(self.conn, built["package_id"], built["version"], REPO / "approvals" / "x", to=self.TO)
+        with self.assertRaisesRegex(review_email.ReviewError, "review address"):
+            review_email.render(self.conn, built["package_id"], built["version"], self.tmp / "o", to="not-an-address")
+
+    def test_render_is_audited_and_tool_has_no_network_code(self):
+        _, info = self.render()
+        row = self.conn.execute("SELECT * FROM audit WHERE event='review_rendered'").fetchone()
+        self.assertEqual(json.loads(row["details"])["eml_sha256"], info["eml_sha256"])
+        self.assertTrue(store.verify_chain(self.conn)["ok"])
+        source = (REPO / "tools" / "review_email.py").read_text(encoding="utf-8")
+        for forbidden in ("smtplib", "urllib", "http.client", "socket", "requests", "subprocess"):
+            self.assertNotIn(f"import {forbidden}", source)
 
 
 class WorkflowBoundaryTests(unittest.TestCase):

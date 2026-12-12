@@ -50,6 +50,23 @@ Every question in these categories goes here, never in `answers.json`: `personal
 
 Write both files to the session scratchpad, not the repo.
 
+## Step 2b: Draft `review.json`
+
+The facts the review email shows, taken only from the `/apply` Step 1 evaluation and the posting - never guessed:
+
+```json
+{"location": "Dubai, UAE", "employment_type": "full_time", "salary": null,
+ "posted_date": "2026-12-10", "deadline": null,
+ "verification": {"status": "open", "checked_at": "2026-12-12T09:00:00Z", "method": "employer careers page via posting-fetcher"},
+ "work_authorization": {"country": "United Arab Emirates", "status": "...", "sponsorship_required": true, "posting_says": null},
+ "fit": {"score": 82, "verdict": "strong fit", "explanation": "...", "strengths": ["..."], "gaps": ["..."], "risks": ["..."]}}
+```
+
+- `employment_type`, `salary`, `posted_date` and `deadline` are `null` when the posting does not state them; dates are `YYYY-MM-DD`.
+- `verification.status` is `open`, `likely_closed` or `unverified`. A closed vacancy is never packaged: stop and tell the user.
+- `work_authorization` comes from the Eligibility Gate in `04-job-evaluation.md` and the profile's Work authorization line; `sponsorship_required` is `null` when unclear.
+- `fit.score` is the whole-number 0-100 score from `/apply` Step 1; list gaps and risks honestly, including prototype-versus-deployed limits.
+
 ## Step 3: Build and register
 
 > **Windows:** run these tools as `python`, not `python3`.
@@ -58,14 +75,24 @@ Write both files to the session scratchpad, not the repo.
 python3 tools/app_package.py build --company "<company>" --role "<role>" \
   --vacancy-url "<official posting URL>" --posting <scratchpad>/posting.md \
   --cv <cv.pdf> --cover <cover.pdf> --answers <scratchpad>/answers.json \
-  --declarations <scratchpad>/declarations.json
+  --declarations <scratchpad>/declarations.json --review <scratchpad>/review.json
 python3 tools/approval_store.py register <package path printed above>
 ```
 
 `posting.md` is the posting text from Step 0 written to the scratchpad. A builder or register error is reported to the user as-is; do not work around it. Registering a new version supersedes every earlier version for the same vacancy and voids any approval those had.
 
+## Step 3b: Dry-run review email (optional)
+
+Render the review email locally to check it. This never sends anything and issues no approval code:
+
+```bash
+python3 tools/review_email.py render <package_id> --version <N> --out <scratchpad>/review
+```
+
+It writes `review.html`, `review.txt` and `review.eml` (both PDFs attached) to the scratchpad; `--out` inside the repository is refused. The recipient comes from `approvals/config.json` (`review_email`) or `--to`. Never call any Gmail tool from this command: creating a draft or sending is a later phase that needs the user's separate authorization.
+
 ## Step 4: Report
 
 Show the package id, version, full SHA-256 package hash and path; every `needs_input` answer and every declaration, each marked **"requires your answer"**; and the status `prepared`.
 
-End with: the review email is not implemented yet, so no code has been issued or sent. Approval will be done by the user in their own terminal via `/approve`; nothing was submitted.
+End with: no review email has been sent and no approval code has been issued (the dry run, if run, contains a placeholder instead of a code). Approval will be done by the user in their own terminal via `/approve`; nothing was submitted.
