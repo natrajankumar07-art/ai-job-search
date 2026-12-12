@@ -148,7 +148,7 @@ Set by the candidate on 2026-12-12. Applies to every bullet in Professional Expe
 For every bullet:
 1. **Open with a strong, specific action verb** (Generated, Led, Designed, Diagnosed, Defined, Architected, Prototyped, Reduced). Present tense for the current role, past tense for everything else.
 2. **[X]: state what was accomplished, improved, built, delivered, led or enabled**, not the duty.
-3. **[Y]: quantify with verified metrics only**: revenue, %, team size, scale, time, workflow count, technical scope (routes, tables, tests, tools). Metrics come from `01-candidate-profile.md` and nowhere else. Counting items the profile itself lists is fine (for example "six PE/IB analyses" when six are named); estimating is not.
+3. **[Y]: quantify with verified metrics only**: revenue, %, team size, scale, time, workflow count, technical scope (routes, tables, tests, tools). Metrics come from `01-candidate-profile.md` and nowhere else. Counting items the profile itself lists is fine (for example "five PE/IB analyses" when five are named); estimating is not.
 4. **[Z]: explain how**: the strategy, decision, execution or technology that produced it.
 5. **Prioritize business outcome, ownership and relevance to the target role** over responsibility descriptions. Order bullets in each entry strongest/most relevant first.
 
