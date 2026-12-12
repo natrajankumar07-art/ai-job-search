@@ -46,7 +46,13 @@ Each priority has two kinds of block. **Plain terms** blocks are what the portal
 
 ### Screening priorities (user direction, 2026-12-12)
 
-Prioritize roles where business transformation, AI adoption, product strategy, client advisory, commercial thinking and implementation governance matter more than hands-on ML engineering. When a posting's core is production AI/GenAI solution architecture, signing off technical designs, or leading data scientists and ML engineers, treat it as a technical-delivery role and mark it low fit even under a strategy title. Postings asking for 9+ years are a seniority stretch: flag them, never inflate the candidate's experience to fit them, and never relax the Eligibility or Language Gates to improve a score.
+Prioritize roles where business transformation, AI adoption, product strategy, client advisory, commercial thinking, value realization and implementation governance matter more than hands-on ML engineering.
+
+- **Experience band:** prefer postings asking for **3-6 years**, or with flexible requirements where demonstrated commercial impact, AI transformation exposure and business leadership can compensate for shorter tenure. Postings asking for 8+ years (or Senior Manager ownership of group-wide programmes) are a seniority stretch: flag them, never score them as a fit by stretching the candidate's experience.
+- **Technical delivery:** when a posting's core is production AI/GenAI solution architecture, signing off technical designs, or leading data scientists and ML engineers, treat it as a technical-delivery role and mark it low fit even under a strategy title.
+- **Factual accuracy:** never inflate experience and never claim production AI deployments; the independent projects are prototypes, an internal beta and in-development work (see CLAUDE.md).
+- **Eligibility:** never relax the Eligibility or Language Gates. Emiratization / Saudization or nationals-only vacancies fail the Eligibility Gate; when copies conflict on nationality, treat eligibility as unverified until the employer's own posting settles it.
+- **No blacklists:** a skipped requisition never excludes its employer or role family. Al-Futtaim and other Group AI Office roles stay in scope; evaluate any verified open vacancy at a suitable level on its own text.
 
 ### Priority 1: AI strategy, transformation & adoption consulting
 
@@ -55,15 +61,15 @@ The core direction: advising on AI opportunities, prioritizing them, and leading
 #### Plain terms (portal CLIs)
 
 ```
-AI Strategy Consultant
-AI Transformation Consultant
-GenAI Strategy and Adoption Manager
+AI Strategy and Transformation Manager
+AI Value Realization Manager
+AI Adoption and Enablement Manager
 Enterprise AI Consultant
+AI Transformation Consultant
+AI Strategy Consultant
+GenAI Strategy and Adoption Manager
 AI Business Transformation
 Technology Strategy Consultant
-AI Strategy Manager
-AI Transformation Manager
-AI Adoption Lead
 ```
 
 #### WebSearch-only (`site:` fallback)
@@ -76,6 +82,7 @@ site:bayt.com ("AI Strategy" OR "AI Transformation" OR "Technology Strategy") (C
 site:gulftalent.com ("AI Strategy" OR "AI Transformation" OR "Enterprise AI" OR "Technology Strategy")
 site:naukri.com ("AI Strategy" OR "AI Transformation" OR "GenAI Strategy") (Consultant OR Manager) (Bengaluru OR Mumbai OR Gurugram)
 site:indeed.com ("AI Transformation" OR "AI Adoption" OR "AI Strategy") (Consultant OR Manager) ("United Arab Emirates" OR Dubai)
+("AI Value Realization" OR "AI Value Realisation" OR "AI Enablement" OR "AI Adoption") Manager (Dubai OR "Abu Dhabi" OR Riyadh)
 ```
 
 ### Priority 2: AI product management & business-led AI programs
@@ -101,13 +108,14 @@ site:linkedin.com/jobs ("AI Program Manager" OR "AI Transformation Program Manag
 site:naukri.com ("AI Product Manager" OR "Product Manager - AI" OR "AI Program Manager") (Bengaluru OR Mumbai OR Gurugram)
 ```
 
-### Priority 3: Chief of Staff (AI) & Founder's Office
+### Priority 3: Chief of Staff, Founder's Office & AI Strategy & Operations
 
-Strategic generalist roles with direct founder/CEO exposure in AI and technology companies.
+Strategic generalist roles with direct founder/CEO/CPTO exposure in AI and technology companies.
 
 #### Plain terms (portal CLIs)
 
 ```
+AI Strategy and Operations
 Chief of Staff AI
 Founder's Office
 Chief of Staff Technology
@@ -120,6 +128,7 @@ Entrepreneur in Residence
 ```
 site:wellfound.com ("Chief of Staff" OR "Founder's Office" OR "Founders Office") (AI OR fintech)
 site:linkedin.com/jobs ("Chief of Staff" OR "Founder's Office") (AI OR technology) (Dubai OR "Abu Dhabi" OR Riyadh OR Bengaluru)
+("Strategy & Operations" OR "Strategy and Operations") (AI OR "agentic") (Dubai OR "Abu Dhabi" OR Riyadh OR Bengaluru)
 site:naukri.com ("Founder's Office" OR "Founders Office" OR "Chief of Staff") (AI OR SaaS OR fintech)
 site:linkedin.com/jobs ("Venture Builder" OR "Entrepreneur in Residence" OR "Venture Studio") (Dubai OR "Abu Dhabi" OR Riyadh)
 ```
