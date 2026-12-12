@@ -46,7 +46,7 @@ Gate in 04-job-evaluation.md; /setup asks. -->
 - **MBA, General Management** (Jul 2023 - Jul 2025) - Indian Institute of Technology (IIT) Kanpur
   - Selected from 160+ candidates for IIT Kanpur's international joint MBA program in the United States (USD 6,500 scholarship)
   - Capstone: Automated Derivatives Strategy Advisor (Zerodha Kite APIs)
-- **B.Tech, Electrical Engineering** (Jul 2017 - Jul 2021) - Punjab Engineering College (PEC), Chandigarh
+- **B.Tech, Electrical Engineering** (Jul 2017 - Jun 2021) - Punjab Engineering College (PEC), Chandigarh
 
 ### Professional Experience
 - **Manager, Founder's Office & Strategic Direction | AI Transformation** (Jul 2025 - Present) - **Arnifi** (Dubai, UAE)

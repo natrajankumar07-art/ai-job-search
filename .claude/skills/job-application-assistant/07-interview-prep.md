@@ -93,6 +93,9 @@ the candidate fills them in before using the example. Never invent them in an in
 ### "What's your biggest weakness?"
 > [PREPARE: pick a genuine one with a concrete mitigation, e.g. a tendency to take on too much ownership and the delegation practice you use]
 
+### "Your B.Tech and Schneider dates overlap in June 2021."
+> No overlap: I finished my B.Tech at PEC in the first half of June 2021 and joined Schneider Electric full-time as Manager – Services in the second half of that month.
+
 ### "Did you write the code yourself?"
 > Be precise: "I defined the product and architecture and directed implementation with Claude Code, reviewing and testing every stage: 531 unit tests on FRBSM. I have working knowledge of Python, FastAPI, React and PostgreSQL, but I'm not positioning myself as a software engineer."
 
