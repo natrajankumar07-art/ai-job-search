@@ -94,6 +94,8 @@ job_search_tracker.csv
 
 # Gmail sync state (message IDs, subjects - personal data)
 gmail_sync/
+# Approval workflow state: package records, approval verifiers, outbox codes, audit log.
+approvals/
 
 # Generated reports (personal output from /html-report)
 reports/
