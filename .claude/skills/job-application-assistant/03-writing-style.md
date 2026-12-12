@@ -81,6 +81,7 @@ The cover letter is **not a CV repetition**. It should be forward-looking:
 - No begging or over-enthusiasm
 
 ## Bullet Point Style
+- **CV bullets follow the mandatory Accomplishment-Writing Standard in `05-cv-templates.md`** ("Accomplished [X] as measured by [Y] by doing [Z]"). Cover-letter bullets draw on the same verified X/Y/Z facts and must not contradict the CV.
 - Start with action verb or bold category label
 - Be specific: numbers, tools, outcomes
 - Vary the structure (not every bullet starts the same way)

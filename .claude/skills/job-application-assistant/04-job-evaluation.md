@@ -36,6 +36,11 @@ Some permits limit *hours* or *start date* (a student visa with a term-time cap,
 
 - **Permit limits:** [YOUR_PERMIT_TIMING_LIMITS]
 
+### Candidate-specific eligibility notes (from /setup)
+- **Silent on sponsorship (non-India roles):** do not exclude. Mark "sponsorship unverified" and check the employer's careers page before drafting.
+- **UAE roles:** the current employment visa is employer-sponsored, so any new UAE employer must arrange new sponsorship. This is normal in the UAE and is not a failure; flag it only if a posting asks for candidates "on own visa", "with transferable visa" or similar.
+- **Notice period:** 30 days. Flag postings that require an immediate start.
+
 ## Language Gate — run before scoring
 
 This gate checks a posting's language requirements against what the candidate actually speaks. It is not one of the five Scoring Dimensions below - it runs before them, structured the same way as the Eligibility Gate above: read the posting, classify against profile data, and treat a hard mismatch as FAIL before scoring. Its verdict is tracked downstream: `/rank` records the result as `language_gate` (PASS/FAIL/FLAG) with a supporting `language_note`, persists both into `seen_jobs.json`, and treats a FAIL as a shortlist veto; `/scrape` surfaces the flag in its results table and carries a language-override rule for postings whose ad language differs from the role's working language. `/apply`'s language detection (Step 1, which extracts a posting's required language generically) feeds this same check.
@@ -66,9 +71,9 @@ How well do the required/preferred skills align with the candidate's capabilitie
 | 40-59 | Partial match, significant upskilling needed |
 | 0-39 | Fundamental mismatch |
 
-**Strong match areas:** [YOUR_PRIMARY_SKILLS]
-**Moderate match areas:** [YOUR_SECONDARY_SKILLS]
-**Weak match areas:** [SKILLS_YOU_LACK]
+**Strong match areas:** AI strategy and transformation (opportunity assessment, use-case prioritization, adoption roadmaps); agentic AI / LLM application design with Claude / Anthropic API and Claude Code; AI governance by design (human-in-the-loop, auditability, deterministic engines); product discovery and requirements; business-model, GTM and market-entry strategy; commercial metrics (revenue, pipeline, CAC); financial-services domain (banking regulatory reporting, fund administration, PE/IB valuation)
+**Moderate match areas:** hands-on Python/FastAPI/React/PostgreSQL/Supabase (working knowledge, AI-assisted); program and delivery management (Google PM, Lean Six Sigma Green Belt); Salesforce / sales operations; team leadership (led 7-8 engineers)
+**Weak match areas:** deep ML engineering (model training, MLOps, fine-tuning at scale); data science and statistics as the core job; production cloud architecture (AWS/Azure/GCP certifications); large-enterprise multi-year transformation program leadership at Director+ scale; Arabic language; formal consulting-firm tenure
 
 ### 2. Experience Match (0-100)
 Does work history align with what they're looking for? Match on the function and nature of the work performed, not the literal job title - a "Data Consultant" and a "Data Scientist" role can be functionally identical.
@@ -80,9 +85,11 @@ Does work history align with what they're looking for? Match on the function and
 | 40-59 | Adjacent experience, would need to make the case |
 | 0-39 | Unrelated experience |
 
-**Strong:** [YOUR_DIRECT_EXPERIENCE_DOMAINS]
-**Moderate:** [YOUR_ADJACENT_EXPERIENCE]
-**Entry-level:** [ROLES_WITH_LIMITED_EXPERIENCE]
+**Strong:** Founder's Office / Chief of Staff and strategy roles in AI-enabled or tech companies; AI transformation and AI opportunity-to-implementation roles; AI/FinTech product roles at Manager level; commercial strategy and market entry in the UAE/GCC
+**Moderate:** Consulting (Big 4 / MBB AI practices) at Manager level, since there's no prior consulting-firm tenure but the advisory work is directly relevant; bank strategy & transformation roles (strong domain prototypes, no in-bank employment); PE value creation / portfolio operations (strong modeling and agentic PE work, no PE-firm tenure); venture building / EIR
+**Entry-level:** Director-level roles needing 10+ years or large-team P&L; roles whose core is hands-on ML/software engineering
+
+**Experience calibration:** about 4.5 years of total professional experience (Schneider Electric 2022-2023 plus an internship, MBA 2023-2025, Arnifi Jul 2025 onward). Postings asking for 3-7 years fit; 8-10+ years is a stretch to flag, not an automatic skip, when the actual responsibilities match. Consider Director titles only when the scope and experience requirements are a credible match.
 
 ### 3. Behavioral/Culture Fit (0-100)
 Does the role and company culture match the behavioral profile?
@@ -97,10 +104,12 @@ Does the role and company culture match the behavioral profile?
 **Red flags to research:** Department disorganization, work dominated by maintenance over development, poor chemistry with leadership, culture mismatches. Check reviews, media coverage, LinkedIn connections, and network contacts for insider perspective.
 
 ### 4. Location & Logistics (Pass/Fail + Notes)
-- Within commute range: PASS
-- Remote with occasional office: PASS
-- Requires relocation: FAIL (deal-breaker)
-- Frequent international travel: FLAG (discuss with user)
+The candidate is based in Dubai and open to relocation, so relocation is **not** a deal-breaker. Use the location tiers in `job-scraper/search-queries.md`:
+- Tier 1 (Dubai, Abu Dhabi, remote open to UAE-based candidates): PASS
+- Tier 2 (Riyadh and other KSA hubs; Bengaluru, Mumbai, Gurugram/Delhi NCR and other Indian metros): PASS (relocation)
+- Tier 3 (London, Singapore, New York, San Francisco, Boston, Toronto, Zurich, Frankfurt, Amsterdam, Paris, Hong Kong, Sydney and other major financial/tech hubs): PASS with note. Relocation plus sponsorship, so the Eligibility Gate matters most here
+- "Remote" roles: check the eligible hiring countries/time zones. Remote restricted to countries where the candidate isn't authorized and the employer won't sponsor or employ via EOR: FAIL
+- Frequent international travel: fine (positive for international exposure)
 
 ### 5. Career Alignment & Motivation (0-100)
 Does this role advance career goals and contain tasks that energize?
@@ -113,19 +122,34 @@ Does this role advance career goals and contain tasks that energize?
 | 0-39 | Dead end or backwards step |
 
 **Career goals:**
-- [YOUR_CAREER_GOAL_1]
-- [YOUR_CAREER_GOAL_2]
-- [YOUR_CAREER_GOAL_3]
+- Work at the intersection of AI strategy, business transformation, financial services, product development and commercial execution
+- Own the path from business problem → valuable AI opportunity → product requirements and implementation plan → measurable business value
+- Manager / Senior Manager / Lead (or credible Director) roles with strategic ownership and direct access to founders, CEOs and senior leaders
+- Strategy and implementation, **not** pure software engineering, AI research or conventional IT delivery
+
+**Target role families:** AI Strategy Manager/Consultant; AI Transformation Manager/Lead; Enterprise AI Consultant; AI Product Manager (agentic platforms, FinTech, enterprise AI); AI Solutions & Transformation Lead / AI Solutions Strategist; Agentic AI Strategy & Implementation; AI Adoption / Enablement Lead; GenAI Strategy Manager; Digital Transformation Manager; Strategy & Transformation Manager (banking); Chief of Staff / Founder's Office (AI/tech); Venture Builder / EIR; Forward Deployed Strategist; Value Creation / Portfolio Operations (AI). Judge by actual responsibilities, not titles.
+
+**Target sectors:** AI and enterprise technology; financial services and banking; FinTech; private equity and investment banking; venture capital; asset and fund management; management consulting; healthcare technology; enterprise software and digital transformation.
+
+**Deal-breakers (score Career Alignment <30 and recommend skip):**
+- Pure software engineering, programming or AI research roles
+- Roles whose main responsibility is deep ML engineering
+- Pure sales, lead generation or business development with no strategic or product ownership
+- Repetitive operational roles with no chance to build or improve systems
+- Roles with no meaningful technology, AI or transformation component
+- **Title-washing:** a strategic title whose actual responsibilities are mostly transactional sales or routine administration. Read the responsibilities, not the title, and quote the evidence.
+
+**Early-stage startups:** never exclude automatically. Evaluate funding, business model, leadership, product maturity, compensation structure and actual scope of ownership.
 
 **Motivation filter:** Evaluate not just whether you *can* do the tasks, but whether the tasks will *energize* you. Consider:
-- Tasks that energize: [YOUR_ENERGIZING_TASKS]
-- Tasks that drain: [YOUR_DRAINING_TASKS]
+- Tasks that energize: strategic ownership and decision-making; direct exposure to founders/CEOs/senior stakeholders; building, launching or transforming AI-enabled products, services and business functions; translating business challenges into technology solutions; enterprise AI adoption, agentic workflows, AI governance and operating-model transformation; complex industries (FS, FinTech, IB, PE); international markets and high-growth teams
+- Tasks that drain: routine administration, quota-only selling, maintaining existing systems without building, pure coding
 - Non-task factors: leadership style, department culture, company values, degree of autonomy
 
 **Life situation alignment:** Consider personal constraints:
-- **Security**: [YOUR_FINANCIAL_SITUATION_CONTEXT]
-- **Flexibility**: [YOUR_SCHEDULE_CONSTRAINTS]
-- **Professional development**: [YOUR_GROWTH_PRIORITIES]
+- **Security**: currently employed (30-day notice), so selective searching is possible. Salary is **not** an exclusion criterion: record any compensation in the posting, and leave preferences open (not yet set)
+- **Flexibility**: open to remote, hybrid, on-site and international relocation
+- **Professional development**: growth toward senior AI strategy/transformation leadership; exposure to complex industries and international markets
 
 ### 6. Salary Benchmark (Optional)
 
