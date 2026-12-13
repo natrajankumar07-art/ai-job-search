@@ -389,7 +389,8 @@ class HardenedServerTests(ServerTests):
         self.assertEqual(self.status(self.get("/?t=")), 403)
         self.assertEqual(self.status(self.get("/", cookie="jobos_session=é")), 403)
         self.assertEqual(self.status(self.get("/", headers=b'Cookie: jobos_session="x; \x01=\r\n')), 403)
-        self.assertEqual(self.status(self.get("/?t=" + self.token[:-1] + "A")), 403)
+        near_miss = self.token[:-1] + ("B" if self.token.endswith("A") else "A")  # never equal to the real token
+        self.assertEqual(self.status(self.get("/?t=" + near_miss)), 403)
         self.assertEqual(self.status(self.get("/", cookie=self.session())), 200)  # a near-miss did not burn the link
 
     # -------------------------------------------------- host and origin
