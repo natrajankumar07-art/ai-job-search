@@ -298,7 +298,8 @@ class IntegrityVariantTests(SyntheticWorkspace):
         self.assertEqual(self.integrity()["reason"], "package folder is missing")
 
     def test_database_path_with_uri_characters(self):
-        odd = self.root / "dir ?x=1#frag"
+        # "?" cannot appear in a Windows file name; "#", "%" and spaces can, and break a URI the same way.
+        odd = self.root / ("dir #frag %41" + (" ?x=1" if os.name != "nt" else ""))
         odd.mkdir()
         shutil.copy(self.db, odd / "approvals.db")
         ws = services.Workspace(self.root, odd / "approvals.db")
