@@ -96,6 +96,8 @@ job_search_tracker.csv
 gmail_sync/
 # Approval workflow state: package records, approval verifiers, outbox codes, audit log.
 approvals/
+# Dashboard request queue (tools/request_queue.py): queued work and model-written results.
+requests/
 
 # Generated reports (personal output from /html-report)
 reports/

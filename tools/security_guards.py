@@ -223,6 +223,9 @@ REQUIRED_IGNORE_RULES = [
     # verifiers, the outbox code files and the audit log. The packages
     # themselves sit under documents/applications/**, already covered above.
     "approvals/",
+    # Dashboard request queue (tools/request_queue.py): the jobs you asked about
+    # and the evaluations /process-requests recorded for them.
+    "requests/",
     "reports/",
     "upskill/*.md",
     # Depth-independent twin of the rule above. The upskill *skill* resolves

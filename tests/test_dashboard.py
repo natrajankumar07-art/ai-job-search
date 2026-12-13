@@ -1,4 +1,7 @@
-"""Offline tests for the Phase 2 local dashboard (dashboard/).
+"""Offline tests for the local dashboard (dashboard/), Phase 2 surface.
+
+Phase 3 (jobs, the request queue and its POST routes) is tested in
+tests/test_dashboard_phase3.py on the same synthetic workspace.
 
 Every test runs on a synthetic "Acme Corp" workspace in a temporary folder:
 no real candidate data, no network beyond 127.0.0.1, no email, no submission.
@@ -233,8 +236,10 @@ class ServerTests(SyntheticWorkspace):
 
     def test_is_read_only(self):
         cookie = self.session()
-        for method in ("POST", "PUT", "PATCH", "DELETE"):
+        for method in ("PUT", "PATCH", "DELETE"):
             self.assertEqual(self.request(method, "/packages", cookie=cookie)[0].status, 405)
+        # POST exists only for the request queue, and only with our Origin and the CSRF token.
+        self.assertEqual(self.request("POST", "/packages", cookie=cookie)[0].status, 403)
 
     def test_no_file_or_code_is_reachable(self):
         cookie = self.session()
@@ -375,8 +380,8 @@ class HardenedServerTests(ServerTests):
         self.assertEqual(self.status(self.get("/", cookie=cookie)), 200)
         self.assertEqual(self.status(self.get("/", cookie=f"jobos_session={self.token}")), 403)
         with self.server.auth.lock:
-            for key in self.server.auth.sessions:
-                self.server.auth.sessions[key] = time.time() - 1
+            for key, (_, csrf) in self.server.auth.sessions.items():
+                self.server.auth.sessions[key] = (time.time() - 1, csrf)
         self.assertEqual(self.status(self.get("/", cookie=cookie)), 403)
         self.assertEqual(self.server.auth.sessions, {})
 
@@ -416,10 +421,13 @@ class HardenedServerTests(ServerTests):
     # -------------------------------------------------- methods, paths, malformed input
     def test_every_other_method_is_refused_with_headers(self):
         cookie = self.session()
-        for method in (b"POST", b"PUT", b"PATCH", b"DELETE", b"OPTIONS", b"TRACE", b"CONNECT"):
+        for method in (b"PUT", b"PATCH", b"DELETE", b"OPTIONS", b"TRACE", b"CONNECT"):
             resp = self.get("/", cookie=cookie, method=method)
             self.assertEqual(self.status(resp), 405, method)
             self.assert_secure(resp)
+        resp = self.get("/", cookie=cookie, method=b"POST")  # no Origin: refused before anything is read
+        self.assertEqual(self.status(resp), 403)
+        self.assert_secure(resp)
         resp = self.get("/", cookie=cookie, method=b"PROPFIND")
         self.assertEqual(self.status(resp), 501)
         self.assert_secure(resp)
@@ -535,7 +543,7 @@ class BoundaryTests(unittest.TestCase):
     """The dashboard package must never gain the power to approve, issue codes, draft, send or submit."""
 
     FORBIDDEN = [r"\bapprove\s*\(", r"\.issue\s*\(", r"prepare_draft", r"record_draft", r"record_submitted",
-                 r"record_failed", r"attest_open", r"\bsmtplib\b", r"urllib\.request", r"\brequests\b",
+                 r"record_failed", r"attest_open", r"\bsmtplib\b", r"urllib\.request", r"\bimport\s+requests\b", r"\bfrom\s+requests\b",
                  r"\bsocket\.create_connection", r"\bimport\s+handoff\b", r"\bhandoff\.", r"\breview_email\b", r"outbox", r"\.connect\(\s*self\.db",
                  r"approval_store\.connect", r"approval_store\.status", r"\.write_text\(", r"\.write_bytes\(", r"open\([^)]*['\"]w"]
 

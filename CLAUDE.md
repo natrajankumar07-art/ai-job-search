@@ -129,7 +129,7 @@ automatically from your Languages table above - don't duplicate them here. -->
 - `cover_letters/` - LaTeX cover letters (custom cover.cls template)
 - `.claude/skills/` - AI skill definitions for the application workflow
 - `.agents/skills/` - Job portal CLIs copied in from community-portals (none shipped)
-- `dashboard/` - Local, read-only browser dashboard over the workflow engine (`python3 dashboard/server.py`); it cannot approve, send email or submit
+- `dashboard/` - Local browser dashboard over the workflow engine (`python3 dashboard/server.py`); it can queue evaluate, draft and rank requests for `/process-requests` (`tools/request_queue.py`, `requests/` is gitignored) but cannot approve, send email or submit
 
 ## Workflow for New Job Applications
 1. User provides a job posting (URL or text)
