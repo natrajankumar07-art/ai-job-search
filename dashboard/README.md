@@ -132,8 +132,9 @@ preloaded it while you pasted it; restart the server and open the new link.
   as HTTP/1.0 instead, so every reply carries the security headers; a genuine
   HTTP/0.9 request has no Host header and is always refused with 421.
 
-- **Request results are model-written text.** They are shown escaped, as plain
-  text, with no links. `/process-requests` is told to keep contact details,
+- **Request results are model-written text.** They are escaped first;
+  only headings, bullets, tables, bold and code are then formatted
+  (`dashboard/richtext.py`). Links, images and HTML in them stay plain text. `/process-requests` is told to keep contact details,
   approval codes and document text out of them.
 
 ## Not built
