@@ -42,6 +42,11 @@ border:1px solid var(--navy);background:#fff;color:var(--navy);cursor:pointer}bu
 .result{white-space:pre-wrap;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px 18px;
 font:14px/1.55 -apple-system,"Segoe UI",Roboto,sans-serif;overflow-wrap:anywhere}
 ul.plain{margin:4px 0 0;padding-left:18px}
+ol.journey{list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px;padding:0;margin:0 0 14px}
+ol.journey li{background:var(--card);border:1px solid var(--line);border-top:4px solid var(--line);border-radius:6px;padding:8px 10px;font-size:13px;font-weight:600}
+ol.journey small{display:block;font-weight:400;color:var(--muted)}ol.journey .todo{color:var(--muted);font-weight:400}
+ol.journey .done{border-top-color:var(--ok)}ol.journey .current{border-top-color:var(--warn);background:#fdf1dc}
+ol.journey .failed,ol.journey .stopped{border-top-color:var(--bad);background:#fde7e5}
 """
 
 STATUS_CLASS = {
@@ -109,6 +114,29 @@ def request_link(r) -> str:
     return f'<a href="/requests/{quote(r["id"])}">{e(REQUEST_LABEL.get(r["kind"], r["kind"]))}</a>'
 
 
+JOURNEY_WORD = {"done": "Done", "current": "Now", "todo": "Not yet", "failed": "Failed", "stopped": "Stopped here"}
+
+
+def journey(steps) -> str:
+    return '<ol class=journey>' + "".join(
+        f'<li class="{s["state"]}">{e(s["label"])}<small>{JOURNEY_WORD[s["state"]]}</small></li>' for s in steps) + "</ol>"
+
+
+def next_action(step) -> str:
+    body = f'<h2>Next action</h2><div class=note>{e(step["text"])}</div>'
+    if step["command"]:
+        body += f'<p class=muted>Type this {e(step["where"])}:</p><pre>{e(step["command"])}</pre>'
+    return body
+
+
+def bullets(items) -> str:
+    return "<ul class=plain>" + "".join(f"<li>{e(x)}</li>" for x in items) + "</ul>" if items else '<span class=muted>none recorded</span>'
+
+
+def application_link(r) -> str:
+    return f'<a href="/pipeline/{quote(r["id"])}">{e(r["company"])}</a>'
+
+
 def package_link(p) -> str:
     return f'<a href="/packages/{quote(p["package_id"])}/{int(p["version"])}">{e(p["company"])} · v{int(p["version"])}</a>'
 
@@ -156,11 +184,59 @@ def pipeline(pipe: dict) -> str:
             f'Rejection rate (closed): {e(pipe["rejection_rate"])}</span></div>'
     if pipe["unknown_statuses"]:
         body += f'<div class=note>Unrecognised tracker statuses: {e(", ".join(pipe["unknown_statuses"]))}</div>'
-    body += table(["Date", "Company", "Role", "Status", "Stage", "Fit", "Deadline", "Posting"],
-                  [[e(r["date"]), e(r["company"]), e(r["role"]), badge(r["bucket"]), e(r["stage"]),
-                    e(r["fit_rating"]), e(r["deadline"]), ext_link(r["source"])] for r in pipe["rows"]],
-                  "No applications in the tracker yet.")
+    due = [r for r in pipe["rows"] if r["info"]["follow_up_due"]]
+    body += "<h2>Follow-ups due</h2>" + table(
+        ["Due", "Company", "Role"],
+        [[e(r["info"]["follow_ups"][0]), application_link(r), e(r["role"])] for r in due],
+        "None. Only a date you recorded counts, for example 'follow up on 2026-01-31' in the tracker notes.")
+    upcoming = [(m, r) for r in pipe["rows"] for m in r["info"]["planned"]]
+    if upcoming:
+        body += "<h2>Recorded interview dates ahead</h2>" + table(
+            ["Date", "Stage", "Company", "Role"],
+            [[e(m["date"]), e(m["label"]), application_link(r), e(r["role"])]
+             for m, r in sorted(upcoming, key=lambda x: x[0]["date"])])
+    body += "<h2>All applications</h2>" + table(
+        ["Date", "Company", "Role", "Status", "Stage", "Fit", "Last activity", "Next action"],
+        [[e(r["date"]), application_link(r), e(r["role"]), badge(r["bucket"]), e(r["stage"]), e(r["fit_rating"]),
+          activity(r["info"]), e(r["next"]["text"])] for r in pipe["rows"]],
+        "No applications in the tracker yet.")
     return page("Applications", body, "/pipeline")
+
+
+def activity(info) -> str:
+    if info["last_activity"] is None:
+        return '<span class=muted>no date recorded</span>'
+    days = info["days_since"]
+    return f'{e(info["last_activity"])}<br><span class=muted>{days} day{"" if days == 1 else "s"} ago</span>'
+
+
+def application_detail(r: dict) -> str:
+    info, outcome, pkg = r["info"], r["outcome"], r["package"]
+    last = info["status"].replace("_", " ") if info["closed"] else "none yet"
+    if outcome["status"] and outcome["status"] != "in_progress":
+        last = outcome["status"].replace("_", " ") + (f' on {outcome["resolved"]}' if outcome["resolved"] else "")
+    body = f"<h1>{e(r['company'])} · {e(r['role'])}</h1><p class=sub>Application record</p>"
+    body += f"""<div class=card><dl>
+<dt>Status</dt><dd>{badge(r['bucket'])} <span class=muted>tracker: {e(r['status'])}</span></dd>
+<dt>Furthest stage</dt><dd>{e(r['stage'])}</dd>
+<dt>Last recorded activity</dt><dd>{activity(info)}</dd>
+<dt>Last recorded outcome</dt><dd>{e(last)}</dd>
+<dt>Follow-up dates recorded</dt><dd>{e(', '.join(str(d) for d in info['follow_ups']) or 'none')}</dd>
+<dt>Fit rating</dt><dd>{e(r['fit_rating'] or '-')}</dd><dt>Channel</dt><dd>{e(r['channel'] or '-')}</dd>
+<dt>Deadline</dt><dd>{e(r['deadline'] or 'none recorded')}</dd><dt>Posting</dt><dd>{ext_link(r['source'])}</dd>
+<dt>Package</dt><dd>{package_link(pkg) + ' ' + badge(pkg['status']) if pkg else '<span class=muted>none</span>'}</dd>
+</dl></div>"""
+    body += next_action(r["next"])
+    body += "<h2>Interviews and milestones</h2>" + table(
+        ["Stage", "Date", "State"],
+        [[e(m["label"]), e(m["date"] or "no date recorded"),
+          badge("reached") if m["reached"] else badge("planned" if m in info["planned"] else "not reached")]
+         for m in info["milestones"]], "None recorded in outcome.md.")
+    body += "<h2>History</h2>" + table(
+        ["Date", "Event", "Source"],
+        [[e(h["date"]), e(h["text"]), e(h["source"])] for h in reversed(info["history"])], "No dated records.")
+    body += "<p class=muted>Only recorded dates are shown. To change anything, use the command above in Claude Code.</p>"
+    return page(r["company"], body, "/pipeline")
 
 
 def packages(items: list[dict]) -> str:
@@ -178,17 +254,46 @@ def package_detail(p: dict) -> str:
     integ_html = ('<span class="badge ok">verified</span> every file matches the recorded hash' if integ["ok"]
                   else f'<span class="badge bad">FAILED</span> {e(integ["reason"])}')
     body = f"<h1>{e(p['company'])} · {e(p['role'])}</h1><p class=sub>Package {e(p['package_id'])} version {e(p['version'])}</p>"
+    body += journey(p["journey"])
+    submitted = "submitted" in (p["status"], p["recorded_status"])
+    if p["status"] in ("approved", "handed_off"):
+        body += "<div class=note><b>Approved is not submitted.</b> No application has been recorded as sent. You submit it yourself.</div>"
+    if submitted and not integ["ok"]:
+        body += "<div class=note>The submission is recorded, but the package files on disk have changed or gone since.</div>"
+    body += next_action(p["next"])
+    body += "<h2>Package</h2>"
     body += f"""<div class=card><dl>
-<dt>Status</dt><dd>{badge(p['status'])}</dd>
+<dt>Approval status</dt><dd>{badge(p['status'])}</dd>
+<dt>Submission</dt><dd>{'recorded as submitted by you' if submitted else 'not submitted'}</dd>
+<dt>Tracker status</dt><dd>{e((p['tracker_status'] or 'not in the tracker').replace('_', ' '))}</dd>
 <dt>Integrity (checked now)</dt><dd>{integ_html}</dd>
 <dt>Package hash</dt><dd><code>{e(p['package_hash'])}</code></dd>
 <dt>Official posting</dt><dd>{ext_link(p['vacancy_url'])}</dd>
 <dt>Created</dt><dd>{e(p['created_at'])}</dd><dt>Last update</dt><dd>{e(p['updated_at'])}</dd>
 </dl></div>"""
-    if p["approve_command"]:
-        body += ("<h2>To approve</h2><div class=note>Open your review email, then run this in your own terminal "
-                 "and enter the code from its attachment. The dashboard cannot approve.</div>"
-                 f"<pre>{e(p['approve_command'])}</pre>")
+    rv = p["review"]
+    if rv:
+        fit, seen = rv["fit"], rv["verification"]
+        body += f"""<h2>Job and employer</h2><div class=card><dl>
+<dt>Employer</dt><dd>{e(p['company'])}</dd><dt>Role</dt><dd>{e(p['role'])}</dd>
+<dt>Location</dt><dd>{e(rv['location'] or 'not stated')}</dd>
+<dt>Employment type</dt><dd>{e((rv['employment_type'] or 'not stated').replace('_', ' '))}</dd>
+<dt>Salary in posting</dt><dd>{e(rv['salary'] or 'not stated')}</dd>
+<dt>Posted</dt><dd>{e(rv['posted_date'] or 'not stated')}</dd><dt>Deadline</dt><dd>{e(rv['deadline'] or 'not stated')}</dd>
+<dt>Vacancy check at packaging</dt><dd>{e(seen['status'].replace('_', ' '))}, {e(seen['checked_at'])} ({e(seen['method'])})</dd>
+</dl></div><h2>Fit assessment</h2><div class=card><dl>
+<dt>Score</dt><dd>{e(fit['score'])} / 100{' · ' + e(fit['verdict']) if fit['verdict'] else ''}</dd>
+<dt>Why</dt><dd>{e(fit['explanation'])}</dd>
+<dt>Strengths</dt><dd>{bullets(fit['strengths'])}</dd><dt>Gaps</dt><dd>{bullets(fit['gaps'])}</dd>
+<dt>Risks</dt><dd>{bullets(fit['risks'])}</dd>
+<dt>Needs your answer</dt><dd>{e(p['needs_input'])} form answer(s), {e(p['declarations'])} declaration(s) at approval</dd>
+</dl></div>"""
+    else:
+        body += "<h2>Fit assessment</h2><p class=muted>Not shown: review facts are read only from a package that passes its integrity check.</p>"
+    body += "<h2>Documents</h2>" + table(["Document", "File", "Type"],
+                                           [[e(d["label"]), f'<code>{e(d["name"])}</code>', e(d["type"])] for d in p["documents"]],
+                                           "Not listed: the integrity check failed.")
+    body += "<p class=muted>Names only. The dashboard does not open or serve any document.</p>"
     body += "<h2>History</h2>" + table(["#", "Time (UTC)", "Event"],
                                          [[e(ev["seq"]), e(ev["at"]), e(ev["event"])] for ev in p["events"]])
     return page(p["company"], body, "/packages")

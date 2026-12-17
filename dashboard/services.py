@@ -3,7 +3,9 @@
 Every figure here comes from an existing tool, never a re-implementation:
   - pipeline, KPIs, funnel, stages ........ tools/report_data.load()
   - package integrity ...................... tools/app_package.verify()
+  - package review facts ................... tools/app_package.validate_review()
   - audit chain ............................ tools/approval_store.verify_chain()
+  - journey, activity and next action ...... dashboard/progress.py, from recorded dates only
   - discovered and ranked jobs ............. tools/rank_state (load_state, verdict
                                              fallback, tracker matching, date parsing)
   - queued LLM work ........................ tools/request_queue
@@ -24,11 +26,14 @@ to 127.0.0.1 only (dashboard/server.py).
 
 from __future__ import annotations
 
+import hashlib
 import io
+import json
 import re
 import sqlite3
 import sys
 from contextlib import redirect_stderr
+from datetime import date, datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -41,10 +46,16 @@ import rank_state  # noqa: E402  (load_state and helpers: read-only)
 import report_data  # noqa: E402  (load: the /html-report data layer)
 import request_queue  # noqa: E402  (the only writer: requests/<id>.json)
 
+from dashboard import progress  # noqa: E402
+
 PACKAGE_ID = re.compile(r"^pkg_[0-9a-f]{16}$")
 PROFILE_KEYS = ("Name", "Location", "LinkedIn headline", "CV language")
 AUDIT_LIMIT = 50
 JOB_KEY_MAX = 200
+APPLICATION_ID = re.compile(r"^app_[0-9a-f]{12}$")
+DOCUMENT_LABELS = {"posting.md": "Job posting", "cv.pdf": "CV", "cover_letter.pdf": "Cover letter",
+                   "answers.json": "Form answers", "declarations.json": "Declarations",
+                   "review.json": "Review facts"}
 STALE_POSTING_DAYS = 30  # /rank rule 7
 JOB_FIELDS = ("title", "company", "status", "fit", "rank_score", "rank_verdict", "language_gate", "language_note",
               "guard", "deadline", "posted_date", "employment_type", "first_seen", "rank_date", "portal",
@@ -77,10 +88,9 @@ class Workspace:
                 data = report_data.load(str(self.root))
         except SystemExit as exc:
             return {"error": str(exc.code) if exc.code not in (None, 0) else "tracker unavailable"}
-        rows = [{k: r.get(k, "") for k in ("date", "company", "role", "status", "channel", "fit_rating",
-                                            "deadline", "source")} | {"bucket": r["_b"],
-                                                                      "stage": report_data.STAGES[r["_stage"]]}
-                for r in data["rows"]]
+        today = date.fromisoformat(data["today"])
+        packages = self._packages_by_name()
+        rows = [self._application(r, data["archives"], packages, today) for r in data["rows"]]
         return {
             "today": data["today"],
             "rows": sorted(rows, key=lambda r: r["date"], reverse=True),
@@ -90,6 +100,65 @@ class Workspace:
             "rejection_rate": data["rejection_rate"],
             "unknown_statuses": sorted(s for s in data["unknown"] if s),
         }
+
+    def _application(self, r: dict, archives: dict, packages: dict, today: date) -> dict:
+        """One tracker row with its recorded activity. Notes text and contact person are never returned."""
+        out = {k: r.get(k, "") for k in ("date", "company", "role", "status", "channel", "fit_rating", "deadline",
+                                         "source")}
+        out |= {"bucket": r["_b"], "stage": report_data.STAGES[r["_stage"]]}
+        text = ""
+        if r["_a"]:
+            try:
+                text = (Path(archives[r["_a"]][0]) / "outcome.md").read_text(encoding="utf-8")
+            except (OSError, UnicodeDecodeError):
+                text = ""
+        outcome = progress.parse_outcome(text, report_data.stages_section(text))
+        versions = packages.get(report_data.folder_name(r["company"], r["role"]), [])
+        events = self._events(versions)
+        info = progress.application(r, outcome, events, today)
+        identity = "\x1f".join((r["company"], r["role"], r["date"], r["source"]))
+        out["id"] = "app_" + hashlib.sha256(identity.encode("utf-8", "replace")).hexdigest()[:12]
+        out["info"], out["outcome"] = info, outcome
+        out["package"] = versions[0] if versions else None
+        # A drafted row's next step is its package's next step, which needs the live integrity check.
+        pkg = self.package(versions[0]["package_id"], versions[0]["version"]) if versions and info["status"] == "drafted" else None
+        out["next"] = progress.application_next(r, info, pkg)
+        return out
+
+    def application(self, application_id: str) -> dict | None:
+        if not APPLICATION_ID.match(application_id or ""):
+            return None
+        return next((r for r in self.pipeline().get("rows", []) if r["id"] == application_id), None)
+
+    def _packages_by_name(self) -> dict[str, list[dict]]:
+        """Package versions keyed like the tracker's archive folders, newest version first."""
+        out: dict[str, list[dict]] = {}
+        for p in sorted(self.packages(), key=lambda p: p["version"], reverse=True):
+            out.setdefault(report_data.folder_name(p["company"], p["role"]), []).append(p)
+        return out
+
+    def _events(self, versions: list[dict]) -> list[dict]:
+        conn = self._connect() if versions else None
+        if conn is None:
+            return []
+        try:
+            found = [dict(e) for p in versions for e in conn.execute(
+                "SELECT seq, at, event, version FROM audit WHERE package_id=? AND version=?",
+                (p["package_id"], p["version"]))]
+            return sorted(found, key=lambda e: e["seq"])
+        finally:
+            conn.close()
+
+    def _tracker_outcome(self, company: str, role: str) -> str | None:
+        """The tracker status recorded for a package's company and role, if any."""
+        try:
+            with redirect_stderr(io.StringIO()):
+                rows = rank_state.tracker_rows(self.root / "job_search_tracker.csv")
+        except SystemExit:
+            return None
+        key = report_data.folder_name(company, role)
+        found = [r for r in rows if report_data.folder_name(r.get("company") or "", r.get("role") or "") == key]
+        return progress.status_key(found[-1].get("status")) or None if found else None
 
     # ------------------------------------------------------------ packages
 
@@ -115,17 +184,56 @@ class Workspace:
                                (package_id, int(version))).fetchone()
             events = conn.execute("SELECT seq, at, event FROM audit WHERE package_id=? AND version=? ORDER BY seq",
                                   (package_id, int(version))).fetchall()
+            # Expiry times only: the code verifier and the decision are never selected.
+            code = conn.execute("SELECT expires_at FROM approvals WHERE package_id=? AND version=? "
+                                "ORDER BY id DESC LIMIT 1", (package_id, int(version))).fetchone()
+            has_handoffs = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='handoffs'").fetchone()
+            handoff_row = conn.execute("SELECT expires_at FROM handoffs WHERE package_id=? AND version=? "
+                                       "ORDER BY id DESC LIMIT 1",
+                                       (package_id, int(version))).fetchone() if has_handoffs else None
         finally:
             conn.close()
         if row is None:
             return None
+        now = datetime.now(timezone.utc)
         info = {k: row[k] for k in ("package_id", "version", "company", "role", "vacancy_url", "status",
                                     "package_hash", "created_at", "updated_at")}
         info["events"] = [dict(e) for e in events]
         info["integrity"] = self._verify(Path(row["path"]), row["package_hash"])
-        info["approve_command"] = (f"python3 tools/approval_store.py approve {package_id} --version {int(version)}"
-                                   if row["status"] == "pending_approval" else None)
+        info["recorded_status"] = row["status"]
+        info["status"] = progress.effective_status(row["status"], code["expires_at"] if code else None, now)
+        info["handoff_expires_at"] = handoff_row["expires_at"] if handoff_row else None
+        names = [ev["event"] for ev in info["events"]]
+        info["last_attempt_failed"] = "submission_failed" in names and names[-1] == "submission_failed"
+        info["tracker_status"] = self._tracker_outcome(row["company"], row["role"])
+        info["outcome"] = info["tracker_status"]
+        info |= self._review(Path(row["path"])) if info["integrity"]["ok"] else {
+            "review": None, "needs_input": 0, "declarations": 0}
+        info["documents"] = [{"name": n, "label": DOCUMENT_LABELS.get(n, "Other"),
+                              "type": Path(n).suffix.lstrip(".").upper() or "-"}
+                             for n in info["integrity"].get("files", [])]
+        info["journey"] = progress.journey(info["status"], info["integrity"]["ok"], names, info["outcome"])
+        info["next"] = progress.package_next(info, now)
+        command = info["next"]["command"] or ""
+        info["approve_command"] = command if info["status"] == "pending_approval" and command.startswith("python3") else None
         return info
+
+    def _review(self, path: Path) -> dict:
+        """Review facts and two counts from a package that has just passed its integrity check.
+
+        The question and answer texts, and your work-authorization status, are never returned."""
+        out = {"review": None, "needs_input": 0, "declarations": 0}
+        try:
+            facts = app_package.validate_review(json.loads((path / "review.json").read_text(encoding="utf-8")))
+            answers = json.loads((path / "answers.json").read_text(encoding="utf-8"))["answers"]
+            declarations = json.loads((path / "declarations.json").read_text(encoding="utf-8"))["declarations"]
+            out["needs_input"] = sum(1 for a in answers if a.get("status") == "needs_input")
+            out["declarations"] = len(declarations)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return out
+        facts.pop("work_authorization", None)
+        out["review"] = facts
+        return out
 
     def _verify(self, path: Path, recorded_hash: str) -> dict:
         """Re-hash the package on disk; only packages inside documents/applications are read."""
@@ -259,7 +367,6 @@ class Workspace:
         seen, error = self._seen()
         if error:
             return {"error": error}
-        from datetime import date
         today = date.today()
         pairs, latest = self._tracker()
         jobs = [self._job(k, v, today, pairs, latest) for k, v in seen.items()]
@@ -283,7 +390,6 @@ class Workspace:
         seen, error = self._seen()
         if error or key not in seen:
             return None
-        from datetime import date
         pairs, latest = self._tracker()
         job = self._job(key, seen[key], date.today(), pairs, latest)
         job["requests"] = [r for r in self.requests()["requests"] if (r.get("job") or {}).get("key") == key]
