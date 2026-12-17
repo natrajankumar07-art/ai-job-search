@@ -167,7 +167,10 @@ class ServiceTests(SyntheticWorkspace):
 
 class ViewTests(SyntheticWorkspace):
     def test_third_party_text_is_escaped_and_not_linked(self):
-        html = views.pipeline(self.ws.pipeline())
+        pipe = self.ws.pipeline()
+        self.assertNotIn("<script>alert(1)</script>", views.pipeline(pipe))
+        [hostile] = [r for r in pipe["rows"] if r["company"] == "Initech"]  # its posting link is a script tag
+        html = views.application_detail(hostile)
         self.assertNotIn("<script>alert(1)</script>", html)
         self.assertIn("&lt;script&gt;", html)
 

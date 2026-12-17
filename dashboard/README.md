@@ -1,4 +1,4 @@
-# AI Job Search OS: local dashboard (Phases 2 and 3)
+# AI Job Search OS: local dashboard (Phases 2 to 5)
 
 A browser view over the existing workflow engine. It reads the same files the
 Claude Code commands write and re-uses their logic; it re-implements nothing.
@@ -17,8 +17,8 @@ every session. Each run prints a new login link.
 | Overview | KPIs and recent applications from `tools/report_data.load()`, shortlist and queue counts, packages waiting on you, audit-chain status |
 | Jobs | `job_scraper/seen_jobs.json` through `tools/rank_state` (read-only): the ranked shortlist with its location, language and posting-guard verdicts, deadline and staleness flags, earlier applications at the same company, new and unreachable jobs. Each job has a detail page with the strengths and gaps `/rank` recorded |
 | Requests | The queue in `requests/` (`tools/request_queue.py`): what you asked for, its status, and the result `/process-requests` recorded |
-| Applications | `job_search_tracker.csv` plus each `outcome.md`, through `report_data.load()` (same figures as `/html-report`) |
-| Approval centre | `approvals/approvals.db` (read-only); each package re-hashed live with `tools/app_package.verify()` |
+| Applications | `job_search_tracker.csv` plus each `outcome.md`, through `report_data.load()` (same figures as `/html-report`): follow-ups due, recorded interview dates ahead, days since the last recorded activity and the next action. Each application has a page with its milestones and dated history |
+| Approval centre | `approvals/approvals.db` (read-only); each package re-hashed live with `tools/app_package.verify()`. A package's page is its workspace: the journey from draft to outcome, job facts, fit, strengths, gaps and risks from its `review.json`, document names and types, history, and the exact next action |
 | Audit log | `approval_store.verify_chain()` and the latest event names (event details are not shown) |
 | Profile | Name, location, headline, CV language, languages, target levels, target sectors and deal-breakers from `CLAUDE.md` (contact details and employment status are not shown) |
 
@@ -40,6 +40,25 @@ appears on the request's page. A queued request can be cancelled from the
 dashboard until Claude Code claims it. A request names a job only by its
 `seen_jobs.json` key: the title, company and posting URL are copied from that
 file, so the browser can never hand Claude Code a URL or an instruction.
+
+## How the workspace decides what to show
+
+`dashboard/progress.py` derives everything from records; it estimates nothing.
+
+- **Approved is not submitted.** "Submitted" appears only when you recorded a
+  submission through `/handoff`. The page says "not submitted" until then.
+- **A failed integrity check fails closed:** no approve command, no review facts,
+  no document list, and the next action is to build a new version.
+- **Last activity** is the latest past date in the tracker row, its notes, the
+  ticked stages in `outcome.md` and the package history (a code expiring does not
+  count). Package times use this computer's time zone. With no readable date it
+  says "no date recorded".
+- **A follow-up is due only when you wrote the date down**, as "follow up on
+  2026-01-31" (or "by", "due") in the tracker notes. Silence alone never makes one due.
+- **Not shown:** tracker notes text, the contact person, `outcome.md` notes, form
+  answers, declarations and your work-authorization status. Use the files for those.
+- **Nothing on these pages is a button.** Next actions are commands for you to
+  type; `/outcome`, `/interview`, `/package` and `/handoff` still make every change.
 
 ## What it can and cannot do
 
@@ -67,7 +86,8 @@ file, so the browser can never hand Claude Code a URL or an instruction.
   carry `noreferrer`. Every response, error pages included, carries the
   security headers.
 - **Serves no files.** No CV, cover letter, posting, approval code or outbox path
-  is reachable. PDF preview is planned for Phase 4 with an allowlist.
+  is reachable; the workspace lists document names only. PDF preview was left out
+  on purpose: it needs its own security review first (see the cookie risk below).
 
 ## Access: one-time link, then an 8-hour session
 
@@ -116,8 +136,8 @@ preloaded it while you pasted it; restart the server and open the new link.
   text, with no links. `/process-requests` is told to keep contact details,
   approval codes and document text out of them.
 
-## Roadmap
+## Not built
 
-Phase 4 approval centre actions (review, reject; approval stays in the
-terminal); Phase 5 tracking and outcomes through one locked tracker writer;
-Phase 6 a written multi-user SaaS assessment.
+PDF preview, rejecting a package from the browser, and editing the tracker (it
+needs one locked writer that `/outcome` shares). Multi-user hosting is assessed,
+not built, in `docs/SAAS_ARCHITECTURE.md`.

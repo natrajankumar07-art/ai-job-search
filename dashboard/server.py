@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local-only dashboard for AI Job Search (Phases 2-3).
+"""Local-only dashboard for AI Job Search (Phases 2-5).
 
 Run:  python3 dashboard/server.py [--port 8765] [--open]
 
@@ -60,6 +60,7 @@ SECURITY_HEADERS = {
     "Cross-Origin-Resource-Policy": "same-origin",
 }
 PACKAGE_ROUTE = re.compile(r"^/packages/(pkg_[0-9a-f]{16})/(\d{1,4})$")
+APPLICATION_ROUTE = re.compile(r"^/pipeline/(app_[0-9a-f]{12})$")
 JOB_ROUTE = re.compile(r"^/jobs/([^/]{1,600})$")
 REQUEST_ROUTE = re.compile(r"^/requests/(req_[0-9a-f]{16})$")
 CANCEL_ROUTE = re.compile(r"^/requests/(req_[0-9a-f]{16})/cancel$")
@@ -286,6 +287,11 @@ def make_handler(workspace: services.Workspace, auth: Auth, port_ref: list, time
                 pkg = ws.package(m.group(1), int(m.group(2)))
                 if pkg:
                     return self._send(200, views.package_detail(pkg))
+            m = APPLICATION_ROUTE.match(path)
+            if m:
+                row = ws.application(m.group(1))
+                if row:
+                    return self._send(200, views.application_detail(row))
             m = JOB_ROUTE.match(path)
             if m:
                 try:
