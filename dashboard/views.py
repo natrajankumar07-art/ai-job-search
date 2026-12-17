@@ -9,6 +9,8 @@ from __future__ import annotations
 from html import escape
 from urllib.parse import quote
 
+from dashboard import richtext
+
 NAV = [("/", "Overview"), ("/jobs", "Jobs"), ("/requests", "Requests"), ("/pipeline", "Applications"),
        ("/packages", "Approval centre"), ("/audit", "Audit log"), ("/profile", "Profile")]
 REQUEST_LABEL = {"evaluate": "Evaluate fit", "apply": "Draft application", "rank": "Rank new jobs"}
@@ -39,8 +41,12 @@ dl{display:grid;grid-template-columns:200px 1fr;gap:6px 16px;margin:0}dt{color:v
 footer{color:var(--muted);font-size:12px;text-align:center;margin-top:40px}
 form.inline{display:inline;margin:0}button{font:inherit;font-size:13px;padding:4px 10px;border-radius:6px;
 border:1px solid var(--navy);background:#fff;color:var(--navy);cursor:pointer}button.primary{background:var(--navy);color:#fff}
-.result{white-space:pre-wrap;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px 18px;
+.url{overflow-wrap:anywhere}td .url{display:inline-block;min-width:190px}
+.result{background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px 18px;
 font:14px/1.55 -apple-system,"Segoe UI",Roboto,sans-serif;overflow-wrap:anywhere}
+.result h3{font-size:16px;margin:18px 0 8px}.result h4{font-size:14px;margin:16px 0 6px}
+.result p{margin:0 0 10px}.result ul{margin:0 0 10px;padding-left:20px}.result .scroll{overflow-x:auto;margin:0 0 12px}
+.result td,.result th{overflow-wrap:normal}
 ul.plain{margin:4px 0 0;padding-left:18px}
 ol.journey{list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(125px,1fr));gap:8px;padding:0;margin:0 0 14px}
 ol.journey li{background:var(--card);border:1px solid var(--line);border-top:4px solid var(--line);border-radius:6px;padding:8px 10px;font-size:13px;font-weight:600}
@@ -71,7 +77,7 @@ def ext_link(url) -> str:
     url = str(url or "")
     if not url.lower().startswith(("http://", "https://")):
         return e(url) or '<span class="muted">-</span>'
-    return f'<a href="{e(url)}" rel="noopener noreferrer" target="_blank">{e(url[:60])}</a>'
+    return f'<a class=url href="{e(url)}" rel="noopener noreferrer" target="_blank">{e(url)}</a>'
 
 
 def page(title: str, body: str, active: str = "/") -> str:
@@ -437,8 +443,8 @@ def request_detail(r: dict, csrf: str) -> str:
     if r["status"] == "failed" and r.get("error"):
         body += f'<div class=note>Stopped: {e(r["error"])}</div>'
     if r.get("result"):
-        body += ("<h2>Result</h2><p class=muted>Recorded by /process-requests. Model-written text, shown as plain text.</p>"
-                 f'<div class=result>{e(r["result"])}</div>')
+        body += ("<h2>Result</h2><p class=muted>Recorded by /process-requests. Model-written text: check it before relying on it.</p>"
+                 f'<div class=result>{richtext.render(r["result"])}</div>')
     body += "<h2>History</h2>" + table(["Time (UTC)", "Status", "By"],
                                          [[e(h.get("at")), badge(h.get("status")), e(h.get("by"))] for h in r["history"]])
     return page(title, body, "/requests")

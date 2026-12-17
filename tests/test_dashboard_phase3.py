@@ -16,6 +16,7 @@ import sys
 import threading
 import unittest
 from datetime import date, timedelta
+from html import escape
 from pathlib import Path
 from unittest import mock
 from urllib.parse import quote, urlencode
@@ -30,6 +31,7 @@ import handoff  # noqa: E402
 import request_queue  # noqa: E402
 import review_email  # noqa: E402
 from dashboard import server as dash_server  # noqa: E402
+from dashboard import views  # noqa: E402
 from dashboard import views  # noqa: E402
 from tests.test_dashboard import SyntheticWorkspace  # noqa: E402
 
@@ -311,6 +313,12 @@ class Phase3ServerTests(Phase3Server):
         self.assertNotIn("<script", body)
         self.assertNotIn("<img src=x", body)
         self.assertNotIn('href="javascript:', body)
+        self.assertIn("<h3>Fit</h3>", body)
+
+    def test_posting_links_show_the_whole_address(self):
+        url = "https://careers.example/jobs/" + "a" * 60 + "?x=1&y=2"
+        self.assertIn(f">{escape(url)}</a>", views.ext_link(url))
+        self.assertNotIn("<a", views.ext_link("javascript:alert(1)"))
 
     def test_malformed_request_files_never_break_a_page(self):
         good = request_queue.create(self.root, "evaluate", KEY)
