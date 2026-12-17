@@ -1,12 +1,17 @@
-"""Server-rendered HTML for the local dashboard. Every value is escaped; no scripts are emitted."""
+"""Server-rendered HTML for the local dashboard. Every value is escaped; no scripts are emitted.
+
+Scraped titles, companies, scoring notes and request results are third-party or
+model-written text: they are always escaped and never turned into links, except
+a posting URL that starts with http(s), which opens in a new tab without a referrer."""
 
 from __future__ import annotations
 
 from html import escape
 from urllib.parse import quote
 
-NAV = [("/", "Overview"), ("/pipeline", "Applications"), ("/packages", "Approval centre"),
-       ("/audit", "Audit log"), ("/profile", "Profile")]
+NAV = [("/", "Overview"), ("/jobs", "Jobs"), ("/requests", "Requests"), ("/pipeline", "Applications"),
+       ("/packages", "Approval centre"), ("/audit", "Audit log"), ("/profile", "Profile")]
+REQUEST_LABEL = {"evaluate": "Evaluate fit", "apply": "Draft application", "rank": "Rank new jobs"}
 
 CSS = """
 :root{--ink:#1d2330;--muted:#5d6675;--line:#dde2ea;--bg:#f6f7f9;--card:#fff;--navy:#1f3a6b;
@@ -32,12 +37,18 @@ code,pre{font:13px/1.45 ui-monospace,Menlo,monospace}pre{background:#0f1726;colo
 .muted{color:var(--muted)}.note{border-left:4px solid var(--info);background:#eef3fb;padding:10px 14px;border-radius:4px;margin:14px 0}
 dl{display:grid;grid-template-columns:200px 1fr;gap:6px 16px;margin:0}dt{color:var(--muted)}dd{margin:0}
 footer{color:var(--muted);font-size:12px;text-align:center;margin-top:40px}
+form.inline{display:inline;margin:0}button{font:inherit;font-size:13px;padding:4px 10px;border-radius:6px;
+border:1px solid var(--navy);background:#fff;color:var(--navy);cursor:pointer}button.primary{background:var(--navy);color:#fff}
+.result{white-space:pre-wrap;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:16px 18px;
+font:14px/1.55 -apple-system,"Segoe UI",Roboto,sans-serif;overflow-wrap:anywhere}
+ul.plain{margin:4px 0 0;padding-left:18px}
 """
 
 STATUS_CLASS = {
     "pending_approval": "warn", "approved": "ok", "handed_off": "info", "submitted": "ok",
     "prepared": "info", "approval_expired": "warn", "rejected": "bad", "invalidated": "bad",
     "superseded": "", "submission_failed": "bad",
+    "queued": "warn", "in_progress": "info", "done": "ok", "failed": "bad", "cancelled": "",
     "Drafted": "", "Active": "info", "Interview": "warn", "Offer": "ok", "Hired": "ok", "Rejected/Closed": "bad",
 }
 ACTION_STATES = ("prepared", "pending_approval", "approval_expired", "approved", "handed_off")
@@ -61,10 +72,10 @@ def ext_link(url) -> str:
 def page(title: str, body: str, active: str = "/") -> str:
     nav = "".join(f'<a href="{href}"{" class=on" if href == active else ""}>{e(label)}</a>' for href, label in NAV)
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="same-origin">
 <title>{e(title)} · AI Job Search OS</title><link rel="stylesheet" href="/static/app.css"></head>
 <body><header><strong>AI Job Search OS</strong><nav>{nav}</nav></header><main>{body}
-<footer>Local and read-only. This dashboard cannot approve, send email or submit an application.</footer>
+<footer>Local only. This dashboard can queue work for Claude Code; it cannot approve, send email or submit an application.</footer>
 </main></body></html>"""
 
 
@@ -76,13 +87,36 @@ def table(headers, rows, empty="Nothing here yet.") -> str:
     return f"<table><thead><tr>{head}</tr></thead><tbody>{body}</tbody></table>"
 
 
+def form(action: str, csrf: str, label: str, fields: dict | None = None, primary: bool = False) -> str:
+    hidden = "".join(f'<input type="hidden" name="{e(k)}" value="{e(v)}">' for k, v in (fields or {}).items())
+    return (f'<form class="inline" method="post" action="{e(action)}"><input type="hidden" name="csrf" value="{e(csrf)}">'
+            f'{hidden}<button type="submit"{" class=primary" if primary else ""}>{e(label)}</button></form>')
+
+
+def job_href(key) -> str:
+    return "/jobs/" + quote(str(key), safe="")
+
+
+def job_link(j) -> str:
+    return f'<a href="{job_href(j["key"])}">{e(j.get("title") or j["key"])}</a>'
+
+
+def flags(j) -> str:
+    return " ".join(f'<span class="badge {cls}">{e(text)}</span>' for cls, text in j.get("flags", []))
+
+
+def request_link(r) -> str:
+    return f'<a href="/requests/{quote(r["id"])}">{e(REQUEST_LABEL.get(r["kind"], r["kind"]))}</a>'
+
+
 def package_link(p) -> str:
     return f'<a href="/packages/{quote(p["package_id"])}/{int(p["version"])}">{e(p["company"])} · v{int(p["version"])}</a>'
 
 
 # ---------------------------------------------------------------- pages
 
-def overview(pipe: dict, packages: list[dict], audit: dict, profile: dict) -> str:
+def overview(pipe: dict, packages: list[dict], audit: dict, profile: dict, jobs: dict | None = None,
+             queue: dict | None = None) -> str:
     name = profile.get("fields", {}).get("Name") if profile.get("available") else None
     body = f"<h1>Overview</h1><p class=sub>{e('Workspace of ' + name) if name else 'Your job search workspace'}</p>"
     if "error" in pipe:
@@ -92,6 +126,10 @@ def overview(pipe: dict, packages: list[dict], audit: dict, profile: dict) -> st
         kpis = [("Applications sent", sum(v for k, v in c.items() if k != "Drafted")), ("Drafted", c["Drafted"]),
                 ("Active", c["Active"]), ("Interviewing", c["Interview"]), ("Offers", c["Offer"] + c["Hired"]),
                 ("Reached interview", pipe["progress_rate"])]
+        if jobs and "error" not in jobs:
+            kpis.append(("Shortlisted jobs", len(jobs["groups"]["shortlist"])))
+        if queue is not None:
+            kpis.append(("Requests waiting", sum(1 for r in queue["requests"] if r["status"] == "queued")))
         body += '<div class=grid>' + "".join(f'<div class=kpi><b>{e(v)}</b><span>{e(k)}</span></div>' for k, v in kpis) + "</div>"
     needs = [p for p in packages if p["status"] in ACTION_STATES]
     body += "<h2>Packages needing your attention</h2>" + table(
@@ -183,7 +221,126 @@ def profile(data: dict) -> str:
         rows += "<dt>Languages</dt><dd>" + "<br>".join(f"{e(l)}: {e(v)}" for l, v in data["languages"]) + "</dd>"
     if data["target_levels"]:
         rows += f"<dt>Target levels</dt><dd>{e(data['target_levels'])}</dd>"
-    return page("Profile", body + f"<div class=card><dl>{rows}</dl></div>", "/profile")
+    for key, label in (("sectors", "Target sectors"), ("deal_breakers", "Deal-breakers")):
+        if data.get(key):
+            rows += f"<dt>{label}</dt><dd><ul class=plain>" + "".join(f"<li>{e(x)}</li>" for x in data[key]) + "</ul></dd>"
+    body += f"<div class=card><dl>{rows}</dl></div>"
+    body += ('<div class=note>/rank and /apply score every job against this profile and the framework in '
+             '04-job-evaluation.md. To change it, run /setup in Claude Code.</div>')
+    return page("Profile", body, "/profile")
+
+
+# ---------------------------------------------------------------- jobs and requests
+
+JOB_GROUPS = [
+    ("shortlist", "Ranked shortlist", "Triage scores from the posting text only. /apply re-evaluates with company research."),
+    ("new", "New, not yet ranked", "Found by /scrape. Queue a ranking run, or evaluate one directly."),
+    ("vetoed", "Excluded by a location or language gate", "Ranked, but a deal-breaker gate failed."),
+    ("unreachable", "Could not be fetched yet", "/rank retries these on its next runs."),
+]
+
+
+def jobs(data: dict, csrf: str) -> str:
+    body = "<h1>Jobs</h1><p class=sub>Discovered by /scrape and scored by /rank (job_scraper/seen_jobs.json).</p>"
+    if "error" in data:
+        return page("Jobs", body + f'<div class=note>{e(data["error"])}</div>', "/jobs")
+    g = data["groups"]
+    body += (f'<div class=card>{e(data["total"])} jobs seen · {len(g["shortlist"])} shortlisted · {len(g["new"])} new · '
+             f'{len(g["unreachable"])} unreachable · {len(g["expired"])} expired · {len(g["skipped"])} skipped '
+             f'&nbsp; {form("/requests/new", csrf, "Queue a ranking run", {"kind": "rank"}, primary=True)}</div>')
+    for key, title, note in JOB_GROUPS:
+        rows = []
+        for j in g[key]:
+            actions = "" if j["status"] == "expired" else form("/requests/new", csrf, "Evaluate", {"kind": "evaluate", "job": j["key"]})
+            score = f'{e(j["rank_score"])} · {e(j["rank_verdict"])}' if j["rank_score"] is not None else e(j.get("fit") or "-")
+            rows.append([score, job_link(j), e(j["company"]), e(j["place"]), e(j["deadline"]), flags(j),
+                         ext_link(j["url"]), actions])
+        body += f"<h2>{e(title)}</h2><p class=muted>{e(note)}</p>" + table(
+            ["Score / fit", "Title", "Company", "Location", "Deadline", "Checks", "Posting", ""], rows, "None.")
+    rest = g["expired"] + g["skipped"] + g["other"]
+    if rest:
+        body += "<h2>Expired and skipped</h2>" + table(
+            ["Status", "Title", "Company", "Reason"],
+            [[badge(j["status"]), job_link(j), e(j["company"]), e(j.get("skip_reason") or j.get("last_fetch_error") or "")]
+             for j in rest])
+    return page("Jobs", body, "/jobs")
+
+
+def job_detail(j: dict, csrf: str) -> str:
+    body = f"<h1>{e(j['title'] or j['key'])}</h1><p class=sub>{e(j['company'])}{' · ' + e(j['place']) if j['place'] else ''}</p>"
+    score = f"{e(j['rank_score'])} ({e(j['rank_verdict'])}, ranked {e(j['rank_date'])})" if j["rank_score"] is not None else "not ranked"
+    body += f"""<div class=card><dl>
+<dt>Status</dt><dd>{badge(j['status'])}</dd>
+<dt>Triage score</dt><dd>{score}</dd>
+<dt>Checks</dt><dd>{flags(j) or '<span class=muted>none</span>'}</dd>
+<dt>Location gate</dt><dd>{e(j['location_verdict'] or '-')}</dd>
+<dt>Language gate</dt><dd>{e(j['language_gate'] or '-')}{' · ' + e(j['language_note']) if j['language_note'] else ''}</dd>
+<dt>Posting guard</dt><dd>{e(j['guard'] or '-')}</dd>
+<dt>Deadline</dt><dd>{e(j['deadline'] or '-')}</dd><dt>Posted</dt><dd>{e(j['posted_date'] or '-')}</dd>
+<dt>Employment type</dt><dd>{e(j['employment_type'] or '-')}</dd>
+<dt>Posting</dt><dd>{ext_link(j['url'])}</dd>
+</dl></div>"""
+    if j["prior"]:
+        p = j["prior"]
+        body += (f'<div class=note>Earlier application at {e(p["company"])}: {e(p["role"])}, {e(p["status"])}, '
+                 f'{e(p["date"] or "date unknown")}. Check for a re-application cool-down.</div>')
+    for key, label in (("strengths", "Strengths"), ("gaps", "Gaps")):
+        if j[key]:
+            body += f"<h2>{label} (from /rank)</h2><ul>" + "".join(f"<li>{e(x)}</li>" for x in j[key]) + "</ul>"
+    if j["status"] != "expired":
+        body += ("<h2>Next step</h2><p>" + form("/requests/new", csrf, "Queue a fit evaluation", {"kind": "evaluate", "job": j["key"]}, True)
+                 + " " + form("/requests/new", csrf, "Queue an application draft", {"kind": "apply", "job": j["key"]})
+                 + "</p><p class=muted>Queued work runs only when you start /process-requests in Claude Code. "
+                   "Drafting stops at every confirmation /apply asks for.</p>")
+    body += "<h2>Requests for this job</h2>" + table(
+        ["Request", "Status", "Created"], [[request_link(r), badge(r["status"]), e(r["created_at"])] for r in j["requests"]], "None yet.")
+    return page(j["title"] or "Job", body, "/jobs")
+
+
+def requests(data: dict, csrf: str) -> str:
+    body = ("<h1>Requests</h1><p class=sub>Work queued for Claude Code. Run <code>/process-requests</code> "
+            "in Claude Code to carry it out; results appear here.</p>")
+    if data.get("invalid"):
+        body += (f'<div class=note>{e(data["invalid"])} malformed request file(s) skipped and left untouched in requests/: '
+                 f'{e(", ".join(data.get("invalid_files", [])))}</div>')
+    rows = []
+    for r in data["requests"]:
+        job = r.get("job") or {}
+        action = form(f"/requests/{r['id']}/cancel", csrf, "Cancel") if r["status"] == "queued" else ""
+        rows.append([request_link(r), e(job.get("title") or "-"), e(job.get("company") or "-"), badge(r["status"]),
+                     e(r["created_at"]), e(r["updated_at"]), action])
+    body += table(["Request", "Job", "Company", "Status", "Created (UTC)", "Updated (UTC)", ""], rows,
+                  "Nothing queued. Use Evaluate on the Jobs page.")
+    return page("Requests", body, "/requests")
+
+
+def request_detail(r: dict, csrf: str) -> str:
+    job = r.get("job") or {}
+    title = REQUEST_LABEL.get(r["kind"], r["kind"])
+    body = f"<h1>{e(title)}</h1><p class=sub>{e(r['id'])}</p>"
+    job_html = (f'<a href="{job_href(job["key"])}">{e(job.get("title"))}</a> · {e(job.get("company"))}' if job.get("key")
+                else '<span class=muted>none</span>')
+    body += f"""<div class=card><dl>
+<dt>Status</dt><dd>{badge(r['status'])}</dd>
+<dt>Job</dt><dd>{job_html}</dd>
+<dt>Posting</dt><dd>{ext_link(job.get('url'))}</dd>
+<dt>Created (UTC)</dt><dd>{e(r['created_at'])}</dd><dt>Updated (UTC)</dt><dd>{e(r['updated_at'])}</dd>
+</dl></div>"""
+    if r["status"] == "queued":
+        body += ('<div class=note>Waiting. Run <code>/process-requests</code> in Claude Code to carry it out.</div>'
+                 + form(f"/requests/{r['id']}/cancel", csrf, "Cancel this request"))
+    if r["status"] == "failed" and r.get("error"):
+        body += f'<div class=note>Stopped: {e(r["error"])}</div>'
+    if r.get("result"):
+        body += ("<h2>Result</h2><p class=muted>Recorded by /process-requests. Model-written text, shown as plain text.</p>"
+                 f'<div class=result>{e(r["result"])}</div>')
+    body += "<h2>History</h2>" + table(["Time (UTC)", "Status", "By"],
+                                         [[e(h.get("at")), badge(h.get("status")), e(h.get("by"))] for h in r["history"]])
+    return page(title, body, "/requests")
+
+
+def message(title: str, text: str, back: str = "/requests") -> str:
+    return page(title, f'<h1>{e(title)}</h1><div class=note>{e(text)}</div><p><a href="{e(back)}">Back</a></p>')
 
 
 def not_found() -> str:

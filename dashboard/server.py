@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Local-only, read-only dashboard for AI Job Search (Phase 2).
+"""Local-only dashboard for AI Job Search (Phases 2-3).
 
 Run:  python3 dashboard/server.py [--port 8765] [--open]
 
@@ -11,11 +11,18 @@ Security model (local machine only):
   - a foreign Origin or a cross-site/same-site Sec-Fetch-Site gets 403;
   - the Host header must be 127.0.0.1:<port> or localhost:<port> (blocks DNS
     rebinding from a web page in another tab);
-  - GET and HEAD only: Phase 2 changes nothing, so every other method is 405;
-  - strict Content-Security-Policy (no scripts at all), no-store caching,
-    no referrer, no framing;
+  - GET and HEAD read. POST is accepted on exactly two paths, both of which
+    only write a request file through tools/request_queue (queue a request,
+    cancel a queued one). A POST must carry the session cookie, an Origin
+    header equal to this server's own origin, no cross-site Sec-Fetch-Site,
+    a per-session CSRF token, a form content type and a small body. Every
+    other method is 405;
+  - strict Content-Security-Policy (no scripts at all; forms may post only
+    to this origin), no-store caching, referrer only to this origin (so the
+    browser sends a real Origin header on our own forms), no framing;
   - no file serving: no document, approval code or outbox path is reachable.
-The dashboard cannot approve, send email or submit an application.
+The dashboard cannot approve, send email or submit an application. Queued work
+runs only when you start /process-requests in Claude Code.
 """
 
 from __future__ import annotations
@@ -32,7 +39,7 @@ from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -44,15 +51,20 @@ HOST = "127.0.0.1"
 COOKIE = "jobos_session"
 SECURITY_HEADERS = {
     "Content-Security-Policy": "default-src 'none'; style-src 'self'; img-src 'self'; "
-                               "form-action 'none'; frame-ancestors 'none'; base-uri 'none'",
+                               "form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
-    "Referrer-Policy": "no-referrer",
+    "Referrer-Policy": "same-origin",
     "Cache-Control": "no-store",
     "Cross-Origin-Opener-Policy": "same-origin",
     "Cross-Origin-Resource-Policy": "same-origin",
 }
 PACKAGE_ROUTE = re.compile(r"^/packages/(pkg_[0-9a-f]{16})/(\d{1,4})$")
+JOB_ROUTE = re.compile(r"^/jobs/([^/]{1,600})$")
+REQUEST_ROUTE = re.compile(r"^/requests/(req_[0-9a-f]{16})$")
+CANCEL_ROUTE = re.compile(r"^/requests/(req_[0-9a-f]{16})/cancel$")
+FORM_TYPE = "application/x-www-form-urlencoded"
+BODY_MAX = 4096
 
 
 SESSION_SECONDS = 8 * 3600
@@ -64,7 +76,7 @@ class Auth:
     def __init__(self, login_token: str):
         self.login = login_token.encode("utf-8")
         self.used = False
-        self.sessions: dict[bytes, float] = {}
+        self.sessions: dict[bytes, tuple[float, str]] = {}  # session id -> (expiry, CSRF token)
         self.lock = threading.Lock()
 
     def exchange(self, supplied: str) -> str | None:
@@ -73,18 +85,22 @@ class Auth:
                 return None
             self.used = True
             sid = secrets.token_urlsafe(32)
-            self.sessions[sid.encode()] = time.time() + SESSION_SECONDS
+            self.sessions[sid.encode()] = (time.time() + SESSION_SECONDS, secrets.token_urlsafe(32))
             return sid
 
-    def valid(self, sid: str) -> bool:
+    def csrf(self, sid: str) -> str | None:
+        """The CSRF token of a live session, or None."""
         key = sid.encode("utf-8", "replace")
         with self.lock:
-            for known, expiry in list(self.sessions.items()):
+            for known, (expiry, token) in list(self.sessions.items()):
                 if expiry < time.time():
                     del self.sessions[known]
                 elif hmac.compare_digest(key, known):
-                    return True
-        return False
+                    return token
+        return None
+
+    def valid(self, sid: str) -> bool:
+        return self.csrf(sid) is not None
 
 
 def make_handler(workspace: services.Workspace, auth: Auth, port_ref: list, timeout: float):
@@ -106,12 +122,24 @@ def make_handler(workspace: services.Workspace, auth: Auth, port_ref: list, time
                 return False
             return self.headers.get("Sec-Fetch-Site", "") not in ("cross-site", "same-site")
 
-        def _authorised(self) -> bool:
+        def _csrf(self) -> str | None:
+            """The session's CSRF token when the request carries a live session cookie."""
             try:
                 cookie = SimpleCookie(self.headers.get("Cookie", ""))
             except CookieError:
+                return None
+            if COOKIE not in cookie or not cookie[COOKIE].value:
+                return None
+            return auth.csrf(cookie[COOKIE].value)
+
+        def _authorised(self) -> bool:
+            return self._csrf() is not None
+
+        def _post_origin_ok(self) -> bool:
+            """A change needs positive proof it came from our own page, not just the absence of a foreign one."""
+            if self.headers.get("Origin") not in tuple(f"http://{o}" for o in self._origins()):
                 return False
-            return COOKIE in cookie and bool(cookie[COOKIE].value) and auth.valid(cookie[COOKIE].value)
+            return self.headers.get("Sec-Fetch-Site", "same-origin") == "same-origin"
 
         def _send(self, status: int, body: str = "", ctype: str = "text/html; charset=utf-8", extra=None):
             data = body.encode("utf-8")
@@ -172,17 +200,79 @@ def make_handler(workspace: services.Workspace, auth: Auth, port_ref: list, time
             self._route(parts.path)
 
         def _refuse(self):
-            self._send(405, "Read-only dashboard", "text/plain; charset=utf-8", {"Allow": "GET, HEAD"})
+            self._send(405, "Method not allowed", "text/plain; charset=utf-8", {"Allow": "GET, HEAD, POST"})
 
-        do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_TRACE = do_CONNECT = _refuse
+        do_PUT = do_PATCH = do_DELETE = do_OPTIONS = do_TRACE = do_CONNECT = _refuse
+
+        def do_POST(self):
+            try:
+                self._handle_post()
+            except Exception as exc:  # fail closed, no traceback, no data
+                sys.stderr.write(f"dashboard error: {type(exc).__name__}\n")
+                self._send(500, "Internal error", "text/plain; charset=utf-8")
+
+        def _form(self) -> dict | None:
+            ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
+            try:
+                length = int(self.headers.get("Content-Length", ""))
+            except ValueError:
+                return None
+            if ctype != FORM_TYPE or not 0 < length <= BODY_MAX:
+                return None
+            try:
+                raw = self.rfile.read(length)
+            except OSError:  # includes the handler timeout on a body shorter than its Content-Length
+                return None
+            if len(raw) != length:
+                return None
+            try:
+                fields = parse_qs(raw.decode("ascii"), keep_blank_values=True, strict_parsing=True, max_num_fields=8)
+            except (UnicodeDecodeError, ValueError):
+                return None
+            if any(len(v) != 1 for v in fields.values()):
+                return None
+            return {k: v[0] for k, v in fields.items()}
+
+        def _handle_post(self):
+            self.close_connection = True
+            if not self._host_ok():
+                return self._send(421, "Misdirected request", "text/plain; charset=utf-8")
+            if not self._post_origin_ok():
+                return self._send(403, "Cross-site request refused", "text/plain; charset=utf-8")
+            csrf = self._csrf()
+            if csrf is None:
+                return self._send(403, views.forbidden())
+            path = urlsplit(self.path).path
+            cancel = CANCEL_ROUTE.match(path)
+            if path != "/requests/new" and not cancel:
+                return self._send(404, views.not_found())
+            form = self._form()
+            if form is None:
+                return self._send(400, "Bad form", "text/plain; charset=utf-8")
+            if not hmac.compare_digest(form.get("csrf", "").encode(), csrf.encode()):
+                return self._send(403, views.message("Expired form", "Reload the page and try again.", "/"))
+            try:
+                if cancel:
+                    doc = workspace.cancel(cancel.group(1))
+                else:
+                    doc = workspace.queue(form.get("kind", ""), form.get("job") or None)
+            except services.request_queue.QueueError as exc:
+                return self._send(409, views.message("Not queued", str(exc)))
+            self._send(303, "", extra={"Location": f"/requests/{doc['id']}"})
 
         # ---------------------------------------------------- routes
         def _route(self, path: str):
             ws = workspace
             if path == "/static/app.css":
                 return self._send(200, views.CSS, "text/css; charset=utf-8")
+            csrf = self._csrf() or ""
             if path == "/":
-                return self._send(200, views.overview(ws.pipeline(), ws.packages(), ws.audit(), ws.profile()))
+                return self._send(200, views.overview(ws.pipeline(), ws.packages(), ws.audit(), ws.profile(),
+                                                      ws.jobs(), ws.requests()))
+            if path == "/jobs":
+                return self._send(200, views.jobs(ws.jobs(), csrf))
+            if path == "/requests":
+                return self._send(200, views.requests(ws.requests(), csrf))
             if path == "/pipeline":
                 return self._send(200, views.pipeline(ws.pipeline()))
             if path == "/packages":
@@ -196,6 +286,20 @@ def make_handler(workspace: services.Workspace, auth: Auth, port_ref: list, time
                 pkg = ws.package(m.group(1), int(m.group(2)))
                 if pkg:
                     return self._send(200, views.package_detail(pkg))
+            m = JOB_ROUTE.match(path)
+            if m:
+                try:
+                    key = unquote(m.group(1), errors="strict")
+                except UnicodeDecodeError:
+                    key = ""
+                job = ws.job(key)
+                if job:
+                    return self._send(200, views.job_detail(job, csrf))
+            m = REQUEST_ROUTE.match(path)
+            if m:
+                req = ws.request(m.group(1))
+                if req:
+                    return self._send(200, views.request_detail(req, csrf))
             self._send(404, views.not_found())
 
     Handler.timeout = timeout
@@ -214,13 +318,13 @@ def create_server(workspace: services.Workspace, port: int = 8765, token: str | 
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Local, read-only AI Job Search dashboard (127.0.0.1 only).")
+    ap = argparse.ArgumentParser(description="Local AI Job Search dashboard (127.0.0.1 only).")
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--open", action="store_true", help="open the dashboard in your browser")
     args = ap.parse_args(argv)
     server, token = create_server(services.Workspace(), args.port)
     url = f"http://127.0.0.1:{server.server_address[1]}/?t={token}"
-    print("AI Job Search OS dashboard (local, read-only)")
+    print("AI Job Search OS dashboard (local only)")
     print(f"Open: {url}")
     print("This link works once and starts an 8-hour session. Do not share it. Press Ctrl+C to stop.")
     if args.open:

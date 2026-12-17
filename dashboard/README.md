@@ -1,4 +1,4 @@
-# AI Job Search OS: local dashboard (Phase 2, read-only)
+# AI Job Search OS: local dashboard (Phases 2 and 3)
 
 A browser view over the existing workflow engine. It reads the same files the
 Claude Code commands write and re-uses their logic; it re-implements nothing.
@@ -14,26 +14,58 @@ every session. Each run prints a new login link.
 
 | Page | Source |
 |---|---|
-| Overview | KPIs and recent applications from `tools/report_data.load()`, packages waiting on you, audit-chain status |
+| Overview | KPIs and recent applications from `tools/report_data.load()`, shortlist and queue counts, packages waiting on you, audit-chain status |
+| Jobs | `job_scraper/seen_jobs.json` through `tools/rank_state` (read-only): the ranked shortlist with its location, language and posting-guard verdicts, deadline and staleness flags, earlier applications at the same company, new and unreachable jobs. Each job has a detail page with the strengths and gaps `/rank` recorded |
+| Requests | The queue in `requests/` (`tools/request_queue.py`): what you asked for, its status, and the result `/process-requests` recorded |
 | Applications | `job_search_tracker.csv` plus each `outcome.md`, through `report_data.load()` (same figures as `/html-report`) |
 | Approval centre | `approvals/approvals.db` (read-only); each package re-hashed live with `tools/app_package.verify()` |
 | Audit log | `approval_store.verify_chain()` and the latest event names (event details are not shown) |
-| Profile | Name, location, headline, CV language, languages and target levels from `CLAUDE.md` (contact details and employment status are not shown) |
+| Profile | Name, location, headline, CV language, languages, target levels, target sectors and deal-breakers from `CLAUDE.md` (contact details and employment status are not shown) |
+
+## Queued work: the dashboard asks, Claude Code does
+
+Evaluating a job, drafting an application and ranking need judgement, which
+lives in the Claude Code commands. The dashboard does not run them. Its
+**Evaluate**, **Queue an application draft** and **Queue a ranking run** buttons
+each write one request file under `requests/` (gitignored), through
+`tools/request_queue.py`. Then, in Claude Code:
+
+```text
+/process-requests
+```
+
+runs `/apply` Step 0-1 (evaluate, then stop), the full `/apply` (every one of
+its confirmations still goes to you), or `/rank`, and records the result, which
+appears on the request's page. A queued request can be cancelled from the
+dashboard until Claude Code claims it. A request names a job only by its
+`seen_jobs.json` key: the title, company and posting URL are copied from that
+file, so the browser can never hand Claude Code a URL or an instruction.
 
 ## What it can and cannot do
 
-- **Read-only.** The approvals database is opened in SQLite read-only mode; only
-  GET and HEAD are served. Nothing on disk changes when you use it.
+- **One narrow write.** The only thing the dashboard writes is a request file
+  under `requests/` (queue one, or cancel a queued one). The approvals
+  database is opened in SQLite read-only mode, and `seen_jobs.json`, the
+  tracker and `CLAUDE.md` are only read.
 - **Cannot approve, send email or submit.** Approval stays in your own terminal
   (`python3 tools/approval_store.py approve ...`), where the dashboard shows the
   exact command. `tests/test_dashboard.py` drives every page with the approve,
   code-issuing, Gmail-drafting, handoff, subprocess and outbound-network
-  functions replaced by traps, and checks that no file in the workspace changes.
+  functions replaced by traps, and checks that no file in the workspace changes;
+  `tests/test_dashboard_phase3.py` does the same while queueing and cancelling
+  requests, and checks that only files under `requests/` change.
+- **Forms are guarded.** POST is accepted on exactly two paths. Each needs the
+  session cookie, an `Origin` header equal to the dashboard's own origin (a
+  missing or `null` Origin is refused), no cross-site `Sec-Fetch-Site`, a
+  per-session CSRF token, a form content type and a body under 4 KB.
 - **Local only.** Binds to 127.0.0.1 with no option to change it. Foreign Host
   headers are refused (DNS rebinding), and so are requests from another site
   (a foreign `Origin`, or `Sec-Fetch-Site: cross-site`/`same-site`). A strict
-  Content-Security-Policy allows no scripts, forms or framing, and every
-  response, error pages included, carries the security headers.
+  Content-Security-Policy allows no scripts and no framing, and lets forms post
+  only to the dashboard itself. The referrer is sent only to the dashboard's own
+  pages (so the browser sends a real `Origin` on its forms); links to postings
+  carry `noreferrer`. Every response, error pages included, carries the
+  security headers.
 - **Serves no files.** No CV, cover letter, posting, approval code or outbox path
   is reachable. PDF preview is planned for Phase 4 with an allowlist.
 
@@ -58,8 +90,13 @@ preloaded it while you pasted it; restart the server and open the new link.
   cookies by host name, not by port, so while a session is valid your browser
   also sends the cookie to any other web server you run on 127.0.0.1 (a dev
   server, a notebook). A malicious one could replay it to *read* the dashboard
-  until the cookie expires or you stop the server; it could not change anything,
-  because the dashboard has no write path. This cannot be fully removed with the
+  until the cookie expires or you stop the server. Because a program, unlike a
+  browser, can send any `Origin` header it likes, it could also read a CSRF token
+  from a page and **queue or cancel requests**. That is the whole of its write
+  power: a request can only name a job already in `seen_jobs.json`, nothing runs
+  until you start `/process-requests` (which lists the queue first), and the
+  workflows it runs keep all of their own confirmations. Nothing can be approved,
+  emailed or submitted this way. This cannot be fully removed with the
   standard library: the `__Host-` prefix and the Secure flag need HTTPS (a local
   certificate), and a private loopback address such as 127.0.0.2 needs
   administrator commands on macOS, where only 127.0.0.1 is configured. The
@@ -75,9 +112,12 @@ preloaded it while you pasted it; restart the server and open the new link.
   as HTTP/1.0 instead, so every reply carries the security headers; a genuine
   HTTP/0.9 request has no Host header and is always refused with 421.
 
+- **Request results are model-written text.** They are shown escaped, as plain
+  text, with no links. `/process-requests` is told to keep contact details,
+  approval codes and document text out of them.
+
 ## Roadmap
 
-Phase 3 profile, discovery and ranking views plus a request queue for LLM steps
-(run by Claude Code); Phase 4 approval centre actions (review, reject; approval
-stays in the terminal); Phase 5 tracking and outcomes through one locked tracker
-writer; Phase 6 a written multi-user SaaS assessment.
+Phase 4 approval centre actions (review, reject; approval stays in the
+terminal); Phase 5 tracking and outcomes through one locked tracker writer;
+Phase 6 a written multi-user SaaS assessment.
