@@ -301,7 +301,8 @@ def requests(data: dict, csrf: str) -> str:
     body = ("<h1>Requests</h1><p class=sub>Work queued for Claude Code. Run <code>/process-requests</code> "
             "in Claude Code to carry it out; results appear here.</p>")
     if data.get("invalid"):
-        body += f'<div class=note>{e(data["invalid"])} request file(s) could not be read and are ignored.</div>'
+        body += (f'<div class=note>{e(data["invalid"])} malformed request file(s) skipped and left untouched in requests/: '
+                 f'{e(", ".join(data.get("invalid_files", [])))}</div>')
     rows = []
     for r in data["requests"]:
         job = r.get("job") or {}

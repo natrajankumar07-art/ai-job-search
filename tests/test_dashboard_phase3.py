@@ -312,6 +312,25 @@ class Phase3ServerTests(Phase3Server):
         self.assertNotIn("<img src=x", body)
         self.assertNotIn('href="javascript:', body)
 
+    def test_malformed_request_files_never_break_a_page(self):
+        good = request_queue.create(self.root, "evaluate", KEY)
+        bad = {"0" * 16: "{", "1" * 16: json.dumps({"id": "req_" + "1" * 16, "kind": "rank", "status": "queued", "history": []}),
+               "2" * 16: json.dumps({**good, "id": "req_" + "2" * 16, "job": "text"}),
+               "3" * 16: json.dumps({**good, "id": "req_" + "3" * 16, "history": ["x"]}),
+               "4" * 16: json.dumps(good)[:80]}
+        for rid, content in bad.items():
+            (self.root / "requests" / f"req_{rid}.json").write_text(content, encoding="utf-8")
+        cookie = self.session()
+        for path in ("/", "/jobs", f"/jobs/{quote(KEY, safe='')}", "/requests", f"/requests/{good['id']}"):
+            self.assertEqual(self.status(self.get(path, cookie=cookie)), 200, path)
+        body = self.body(self.get("/requests", cookie=cookie))
+        self.assertIn(good["id"], body)
+        self.assertIn("5 malformed request file(s)", body)
+        self.assertIn(f"req_{'0' * 16}.json", body)
+        for rid, content in bad.items():
+            self.assertEqual(self.status(self.get(f"/requests/req_{rid}", cookie=cookie)), 404)
+            self.assertEqual((self.root / "requests" / f"req_{rid}.json").read_text(encoding="utf-8"), content)
+
     def fingerprint(self):
         return {str(p.relative_to(self.root)): hashlib.sha256(p.read_bytes()).hexdigest()
                 for p in sorted(self.root.rglob("*")) if p.is_file()}

@@ -130,6 +130,47 @@ class QueueTests(unittest.TestCase):
         self.assertEqual(len(listing["requests"]), 1)
         self.assertEqual(listing["invalid"], 2)
 
+    def test_every_kind_of_malformed_file_is_skipped_reported_and_left_alone(self):
+        good = rq.create(self.root, "evaluate", "acme-corp_ai-strategy-manager")
+        whole = json.dumps(good)
+        bad = {"not json": "{not json", "empty": "", "truncated": whole[: len(whole) // 2], "array": "[]",
+               "null": "null", "deep": "[" * 200000}
+        for field in good:
+            if field in ("error", "result_file"):
+                continue  # optional
+            bad[f"missing {field}"] = {k: v for k, v in good.items() if k != field}
+        wrong = {"id": 7, "kind": ["evaluate"], "status": {}, "created_at": 1, "updated_at": None, "job": "text",
+                 "history": ["x"], "error": 5, "result_file": []}
+        for field, value in wrong.items():
+            bad[f"type of {field}"] = {**good, field: value}
+        bad["job title type"] = {**good, "job": {**good["job"], "title": 3}}
+        bad["job without key"] = {**good, "job": {**good["job"], "key": ""}}
+        bad["rank with job"] = {**good, "kind": "rank"}
+        bad["history entry"] = {**good, "history": [{"at": "x"}]}
+        base = self.root / "requests"
+        written = {}
+        for n, (name, content) in enumerate(bad.items()):
+            rid = f"req_{n:016x}"
+            if isinstance(content, dict):
+                if "id" in content and name != "type of id":
+                    content = {**content, "id": rid}
+                content = json.dumps(content)
+            path = base / f"{rid}.json"
+            path.write_text(content, encoding="utf-8")
+            written[path] = path.read_bytes()
+            self.assertIsNone(rq.get(self.root, rid), name)
+            with self.assertRaises(rq.QueueError, msg=name):
+                rq.transition(self.root, rid, "claim", by="t")
+        (base / f"req_{'f' * 16}.json").write_bytes(b"\xff\xfe\x00")  # not UTF-8
+        listing = rq.list_requests(self.root)
+        self.assertEqual([r["id"] for r in listing["requests"]], [good["id"]])
+        self.assertEqual(listing["invalid"], len(bad) + 1)
+        self.assertIn(f"req_{0:016x}.json", listing["invalid_files"])
+        rq.create(self.root, "rank")  # the queue still works around them
+        rq.cancel(self.root, good["id"])
+        for path, content in written.items():
+            self.assertEqual(path.read_bytes(), content)
+
     def test_missing_or_broken_job_list(self):
         (self.root / "job_scraper" / "seen_jobs.json").unlink()
         with self.assertRaises(rq.QueueError):

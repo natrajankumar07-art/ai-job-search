@@ -157,15 +157,34 @@ def _path(root: Path, request_id: str) -> Path:
 
 
 def _valid(doc) -> bool:
-    return (isinstance(doc, dict) and REQUEST_ID.match(str(doc.get("id", ""))) is not None
-            and doc.get("kind") in KINDS and doc.get("status") in STATUSES
-            and isinstance(doc.get("history"), list))
+    """Every field a reader uses must have the right type; anything else is reported, never guessed at."""
+    if not isinstance(doc, dict):
+        return False
+
+    def text(value) -> bool:
+        return isinstance(value, str)
+
+    kind, job, history = doc.get("kind"), doc.get("job"), doc.get("history")
+    if not (text(doc.get("id")) and REQUEST_ID.match(doc["id"]) and text(kind) and kind in KINDS
+            and text(doc.get("status")) and doc["status"] in STATUSES
+            and text(doc.get("created_at")) and text(doc.get("updated_at"))):
+        return False
+    if KINDS[kind][0]:
+        if not (isinstance(job, dict) and job.get("key")
+                and all(text(job.get(k)) for k in ("key", "title", "company", "url"))):
+            return False
+    elif job is not None:
+        return False
+    if not all(doc.get(k) is None or text(doc[k]) for k in ("error", "result_file")):
+        return False
+    return isinstance(history, list) and all(
+        isinstance(h, dict) and all(text(h.get(k)) for k in ("at", "status", "by")) for h in history)
 
 
 def _read(path: Path) -> dict | None:
     try:
         doc = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+    except (OSError, ValueError, RecursionError):  # ValueError covers bad JSON and bad UTF-8
         return None
     return doc if _valid(doc) and path.stem == doc["id"] else None
 
@@ -177,18 +196,20 @@ def _write(root: Path, doc: dict) -> None:
 # ---------------------------------------------------------------- reading
 
 def list_requests(root: Path, status: str | None = None) -> dict:
-    """All readable requests, newest first, plus a count of files that failed validation."""
+    """All readable requests, newest first, plus the files that failed validation.
+
+    A malformed file is skipped and named, never deleted, repaired or overwritten."""
     base = queue_dir(root)
-    items, invalid = [], 0
+    items, invalid = [], []
     if base.is_dir():
-        for path in base.glob("req_*.json"):
+        for path in sorted(base.glob("req_*.json")):
             doc = _read(path)
             if doc is None:
-                invalid += 1
+                invalid.append(clean(path.name, 80))
             elif status is None or doc["status"] == status:
                 items.append(doc)
     items.sort(key=lambda d: (d.get("created_at", ""), d["id"]), reverse=True)
-    return {"requests": items, "invalid": invalid}
+    return {"requests": items, "invalid": len(invalid), "invalid_files": invalid[:20]}
 
 
 def get(root: Path, request_id: str) -> dict | None:
