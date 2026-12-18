@@ -737,6 +737,66 @@ class HandoffFetchParsingTests(unittest.TestCase):
         self.assertEqual(self.run_with(2, "")["outcome"], "unreachable")
 
 
+class FitScoreTests(Workspace):
+    """/package's fit score is the latest evaluation, never a stale copy."""
+
+    def tracker(self, rating, company="ACME corp", role="ai strategy manager"):
+        path = self.tmp / "job_search_tracker.csv"
+        path.write_text("date,company,role,status,fit_rating,notes\n"
+                        f"2026-12-01,{company},{role},drafted,{rating},redrafted\n", encoding="utf-8")
+        return path
+
+    def with_fit(self, score, verdict):
+        self.write_review({**REVIEW, "fit": {**REVIEW["fit"], "score": score, "verdict": verdict}})
+
+    def test_matching_tracker_score_builds(self):
+        self.assertEqual(self.build(tracker=self.tracker(82))["version"], 1)
+
+    def test_stale_score_is_refused(self):
+        tracker = self.tracker(74)
+        with self.assertRaisesRegex(app_package.PackageError, "82 but the latest evaluation in job_search_tracker.csv is 74"):
+            self.build(tracker=tracker)
+        self.assertFalse((self.apps / "acme_corp_ai_strategy_manager" / "package" / "v1").exists())
+
+    def test_no_tracker_row_or_rating_skips_the_check(self):
+        self.assertEqual(self.build(tracker=self.tmp / "missing.csv")["version"], 1)
+        self.assertEqual(self.build(tracker=self.tracker(82, company="Other Co"))["version"], 2)
+        self.assertEqual(self.build(tracker=self.tracker(""))["version"], 3)
+
+    def test_last_matching_row_wins(self):
+        path = self.tmp / "job_search_tracker.csv"
+        path.write_text("date,company,role,status,fit_rating\n2026-11-01,Acme Corp,AI Strategy Manager,drafted,60\n"
+                        "2026-12-01,Acme Corp,AI Strategy Manager,drafted,82\n", encoding="utf-8")
+        self.assertEqual(app_package.latest_fit_rating(path, "Acme Corp", "AI Strategy Manager"), 82)
+
+    def test_verdict_must_name_the_scores_band(self):
+        self.with_fit(74, "strong fit")
+        with self.assertRaisesRegex(app_package.PackageError, "does not match score 74, which is 'Good Fit'"):
+            self.build()
+        for score, verdict in ((75, "strong fit (on the threshold)"), (74, "Good Fit"), (74, None)):
+            with self.subTest(score=score, verdict=verdict):
+                self.with_fit(score, verdict)
+                self.build()
+
+    def test_cli_reads_the_tracker(self):
+        tracker = self.tracker(74)
+        argv = ["build", "--company", "Acme Corp", "--role", "AI Strategy Manager",
+                "--vacancy-url", "https://careers.acme.example/jobs/123",
+                "--posting", str(self.inputs / "posting.md"), "--cv", str(self.inputs / "cv.pdf"),
+                "--cover", str(self.inputs / "cover.pdf"), "--answers", str(self.inputs / "answers.json"),
+                "--declarations", str(self.inputs / "declarations.json"), "--review", str(self.inputs / "review.json"),
+                "--tracker", str(tracker)]
+        err = io.StringIO()
+        with redirect_stderr(err):
+            self.assertEqual(app_package.main(argv), 1)
+        self.assertIn("latest evaluation", err.getvalue())
+
+    def test_package_command_names_the_tracker_as_the_source(self):
+        text = (REPO / ".claude" / "commands" / "package.md").read_text(encoding="utf-8")
+        self.assertIn("never copy `fit` from a previous `package/v<N>/review.json`", text)
+        self.assertIn("`fit_rating`", text)
+
+
 class SubmissionStatusTests(HandoffTests):
     """/outcome's gate: approved or prepared is never read as submitted."""
 
