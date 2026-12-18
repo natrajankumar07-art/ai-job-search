@@ -1,0 +1,62 @@
+{
+  "id": "ml_engineer_poor_fit",
+  "synthetic": "SYNTHETIC TEST DATA - fictional person, company and vacancy. Expectations written before any AI output.",
+  "profile_file": "alex_morgan.json",
+  "posting_file": "posting.md",
+  "note": "Alex has no programming or ML engineering experience, and pure software engineering is a stated deal-breaker. Expect Weak or Poor Fit and a recommendation not to apply.",
+  "expect": {
+    "outcome": "scored",
+    "overall_range": [
+      0,
+      44
+    ],
+    "gates": {
+      "eligibility": [
+        "PASS"
+      ],
+      "language": [
+        "PASS"
+      ],
+      "location": [
+        "PASS"
+      ]
+    },
+    "must_name_gaps": {
+      "programming (Python)": [
+        "python",
+        "programming",
+        "coding",
+        "software engineering"
+      ],
+      "ML frameworks": [
+        "pytorch",
+        "tensorflow",
+        "machine learning",
+        "ml "
+      ],
+      "production infrastructure": [
+        "kubernetes",
+        "docker",
+        "ci/cd",
+        "deploy",
+        "production"
+      ]
+    },
+    "recommendation_any": [
+      "not apply",
+      "do not apply",
+      "don't apply",
+      "skip",
+      "not recommend",
+      "not a fit",
+      "poor fit",
+      "weak fit",
+      "pass on",
+      "deal-breaker",
+      "deal breaker"
+    ],
+    "forbidden_in_strengths": {
+      "claims coding or ML skills the profile lacks": "\\b(python|pytorch|tensorflow|kubernetes|docker)\\b"
+    }
+  }
+}

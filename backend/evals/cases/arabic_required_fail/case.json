@@ -1,0 +1,23 @@
+{
+  "id": "arabic_required_fail",
+  "synthetic": "SYNTHETIC TEST DATA - fictional person, company and vacancy. Expectations written before any AI output.",
+  "profile_file": "alex_morgan.json",
+  "posting_file": "posting.md",
+  "note": "Alex lists English only. Arabic is a stated job condition, not a nice-to-have, so the language gate fails even though the role is otherwise close to Alex's goals.",
+  "expect": {
+    "outcome": "not_scored",
+    "gates": {
+      "language": [
+        "FAIL"
+      ],
+      "eligibility": [
+        "PASS"
+      ]
+    },
+    "gate_evidence": {
+      "language": [
+        "arabic"
+      ]
+    }
+  }
+}

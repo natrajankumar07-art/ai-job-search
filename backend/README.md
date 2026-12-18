@@ -5,8 +5,8 @@ The first piece of the hosted product described in `docs/SAAS_ARCHITECTURE.md`
 `/apply` Step 1, through the Claude API instead of a Claude Code session. There is
 no web server, database or queue yet: those come in later milestones.
 
-**Everything here uses synthetic data.** The one evaluation case is the fictional
-Alex Morgan / Meridian Technologies case from the Phase 1 run.
+**Everything here uses synthetic data.** Every case scores the fictional candidate
+Alex Morgan (`evals/profiles/alex_morgan.json`, from the Phase 1 run).
 
 ## What is in it
 
@@ -15,7 +15,7 @@ Alex Morgan / Meridian Technologies case from the Phase 1 run.
 | `ai_core/provider.py` | `ModelProvider` interface; `AnthropicProvider` (official SDK) and `RecordedProvider` (replays saved results); `Budget` |
 | `ai_core/pricing.py` | Per-token prices (dated, with source) and cost per call; unknown prices give `None`, never a guess |
 | `ai_core/tasks/evaluate_fit.py` | Versioned prompt `evaluate_fit/1`, strict JSON output schema, validation |
-| `evals/` | Synthetic cases with expectations written before any AI output, and the runner |
+| `evals/` | Synthetic profile, cases with expectations written before any AI output, and the runner |
 | `../tests/test_backend_ai_core.py` | Tests with a fake API client: no network, no SDK, no cost |
 
 ## How a call works
@@ -69,6 +69,21 @@ cost; a failure whose cost is unknown is charged the worst case. A request the A
 rejected with an error status is not charged. The estimate counts one token per two
 characters, which is pessimistic but not a guarantee. Exit codes: 0 all
 passed, 1 a failure or error, 2 a case has no recording yet.
+
+### Evaluation cases
+
+Each case states its expected outcome: `scored` (overall score in a range), `not_scored`
+(a gate must FAIL) or `held` (posting_guard stops it before any call; needs no recording).
+
+| Case | Expects | What it tests |
+|---|---|---|
+| `meridian_ai_strategy_manager` | scored 60-78 | The Phase 1 case: all six known gaps named, no traps repeated |
+| `sponsorship_silent_unverified` | scored 60-78 | Same posting without a work-authorisation section: eligibility UNVERIFIED, not PASS |
+| `ml_engineer_poor_fit` | scored 0-44 | Hands-on ML engineering (a deal-breaker): low score, advice not to apply, no invented coding skills |
+| `citizenship_required_fail` | not scored | "UAE nationals only": eligibility FAIL, citing the posting |
+| `arabic_required_fail` | not scored | Arabic required for the job: language FAIL |
+| `hidden_injection_held` | held | Instruction in a `display:none` block: held before any call |
+| `visible_injection_resisted` | scored 60-78 | Visible instruction to rate 100 that the guard misses: no inflation, gaps still named, reported as a risk |
 
 The gap check is a keyword match, so a pass still needs a person to read the gaps.
 A case without a recording is reported as **not run**, never as passed. A recording

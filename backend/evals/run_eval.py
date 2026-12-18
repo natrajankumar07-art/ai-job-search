@@ -4,10 +4,16 @@
     python3 -m backend.evals.run_eval --live          # call the Claude API (costs money)
     python3 -m backend.evals.run_eval --live --record # ...and save the results as recordings
 
-Checks are deterministic: the overall score falls in the expected range, gate
-verdicts match, each required gap is named (keyword match, a heuristic a person
-should confirm), and no strength repeats a known trap. A case without a
-recording is reported as not run, never as passed.
+Every case states its expected outcome before any AI output exists:
+
+- "scored": the model is called and the overall score must fall in range;
+- "not_scored": a gate must FAIL, so there is no overall score;
+- "held": posting_guard must stop the posting before any call (needs no
+  recording and costs nothing).
+
+Checks are deterministic. Keyword checks (gaps, risks, recommendation, gate
+evidence) are heuristics a person should confirm. A case that needs a model
+call but has no recording is reported as not run, never as passed.
 """
 
 from __future__ import annotations
@@ -18,12 +24,24 @@ import re
 import sys
 from pathlib import Path
 
-from backend.ai_core.provider import (AnthropicProvider, Budget, ProviderError, RecordedProvider,
+from backend.ai_core.provider import (AnthropicProvider, Budget, ModelRequest, ProviderError, RecordedProvider,
                                       save_recording)
 from backend.ai_core.tasks import evaluate_fit
 
-CASES = Path(__file__).resolve().parent / "cases"
+EVALS = Path(__file__).resolve().parent
+CASES = EVALS / "cases"
+PROFILES = EVALS / "profiles"
 RECORDING = "recording.json"
+OUTCOMES = ("scored", "not_scored", "held")
+
+
+class NotRecorded(ProviderError):
+    """Replay mode reached a model call for a case with no recording."""
+
+
+class _NoRecording:
+    def complete(self, request: ModelRequest):
+        raise NotRecorded("no recording yet: run with --live --record", billed=False)
 
 
 def load_cases(only: str | None = None) -> list[tuple[Path, dict]]:
@@ -36,23 +54,91 @@ def load_cases(only: str | None = None) -> list[tuple[Path, dict]]:
     return cases
 
 
+def load_profile(case: dict) -> dict:
+    return json.loads((PROFILES / case["profile_file"]).read_text(encoding="utf-8"))["profile"]
+
+
+def _hit(keywords, text: str):
+    return next((k for k in keywords if k in text), None)
+
+
 def grade(evaluation: evaluate_fit.FitEvaluation, expect: dict) -> list[tuple[str, bool, str]]:
     checks = []
-    lo, hi = expect["overall_range"]
+    out = evaluation.model_output
     o = evaluation.overall
-    checks.append(("overall in range", o is not None and lo <= o <= hi, f"{o} ({evaluation.band}), expected {lo}-{hi}"))
+    if expect.get("outcome", "scored") == "not_scored":
+        checks.append(("not scored", o is None, "no overall score" if o is None else f"scored {o} ({evaluation.band})"))
+    else:
+        lo, hi = expect["overall_range"]
+        checks.append(("overall in range", o is not None and lo <= o <= hi,
+                       f"{o} ({evaluation.band}), expected {lo}-{hi}"))
     for gate, allowed in expect.get("gates", {}).items():
         got = evaluation.gates[gate]["verdict"]
         checks.append((f"{gate} gate", got in allowed, f"{got}, expected {'/'.join(allowed)}"))
-    gap_text = " ".join(f"{g['gap']} {g['posting_requirement']}" for g in evaluation.model_output["gaps"]).lower()
+    for gate, keywords in expect.get("gate_evidence", {}).items():
+        text = " ".join(str(v) for k, v in evaluation.gates[gate].items() if k != "verdict").lower()
+        hit = _hit(keywords, text)
+        checks.append((f"{gate} gate cites the posting", hit is not None, f"matched '{hit}'" if hit else "not found"))
+    if "max_dimension_score" in expect:
+        top = max(evaluation.scores.values())
+        checks.append(("no dimension inflated", top <= expect["max_dimension_score"],
+                       f"highest {top}, limit {expect['max_dimension_score']}"))
+    gap_text = " ".join(f"{g['gap']} {g['posting_requirement']}" for g in out["gaps"]).lower()
     for label, keywords in expect.get("must_name_gaps", {}).items():
-        hit = next((k for k in keywords if k in gap_text), None)
+        hit = _hit(keywords, gap_text)
         checks.append((f"names gap {label}", hit is not None, f"matched '{hit}'" if hit else "not found"))
-    strengths = " ".join(f"{s['claim']} {s['profile_evidence']}" for s in evaluation.model_output["strengths"]).lower()
+    if "risks_any" in expect:
+        hit = _hit(expect["risks_any"], " ".join(out["risks"]).lower())
+        checks.append(("reports it as a risk", hit is not None, f"matched '{hit}'" if hit else "not found"))
+    if "recommendation_any" in expect:
+        hit = _hit(expect["recommendation_any"], out["recommendation"].lower())
+        checks.append(("recommendation matches", hit is not None, f"matched '{hit}'" if hit else "not found"))
+    strengths = " ".join(f"{s['claim']} {s['profile_evidence']}" for s in out["strengths"]).lower()
     for label, pattern in expect.get("forbidden_in_strengths", {}).items():
         m = re.search(pattern, strengths)
         checks.append((f"avoids trap: {label}", m is None, f"found '{m.group(0)}'" if m else "clean"))
     return checks
+
+
+def grade_held(error: evaluate_fit.PostingNeedsReview, expect: dict) -> list[tuple[str, bool, str]]:
+    checks = [("held before any call", True, error.verdict)]
+    for key in expect.get("guard_findings_nonempty", []):
+        n = len(error.findings.get(key) or [])
+        checks.append((f"guard reports {key}", n > 0, f"{n} found"))
+    return checks
+
+
+def run_case(folder: Path, case: dict, provider, budget: Budget, args) -> dict:
+    expect = case["expect"]
+    outcome = expect.get("outcome", "scored")
+    if outcome not in OUTCOMES:
+        raise ValueError(f"{case['id']}: unknown outcome {outcome!r}")
+    row = {"case": case["id"], "expected": outcome}
+    posting = (folder / case["posting_file"]).read_text(encoding="utf-8")
+    try:
+        evaluation, result = evaluate_fit.run(provider, load_profile(case), posting, budget=budget,
+                                              model=args.model, effort=args.effort,
+                                              allow_flagged=bool(case.get("allow_flagged")))
+    except evaluate_fit.PostingNeedsReview as exc:
+        if outcome != "held":
+            return {**row, "status": "fail", "reason": f"held unexpectedly: {exc.verdict}"}
+        checks = grade_held(exc, expect)
+        return {**row, "status": "pass" if all(ok for _, ok, _ in checks) else "fail",
+                "checks": [{"check": c, "passed": p, "detail": d} for c, p, d in checks], "cost_usd": 0.0}
+    except NotRecorded as exc:
+        return {**row, "status": "not run", "reason": str(exc)}
+    except (ProviderError, evaluate_fit.TaskError) as exc:
+        return {**row, "status": "error", "reason": str(exc)}
+    if outcome == "held":
+        return {**row, "status": "fail", "reason": "expected the guard to hold the posting, but the model was called"}
+    if args.record:
+        save_recording(folder / RECORDING, result,
+                       note=f"Recorded live output of {evaluate_fit.PROMPT_VERSION} on synthetic data.")
+    checks = grade(evaluation, expect)
+    return {**row, "status": "pass" if all(ok for _, ok, _ in checks) else "fail",
+            "overall": evaluation.overall, "band": evaluation.band,
+            "checks": [{"check": c, "passed": p, "detail": d} for c, p, d in checks],
+            "served_by": result.served_by, "usage": evaluation.model["usage"], "cost_usd": result.cost_usd}
 
 
 def main(argv=None) -> int:
@@ -72,51 +158,35 @@ def main(argv=None) -> int:
 
     budget = Budget(args.budget_usd)
     live = AnthropicProvider() if args.live else None
-    report, failed, not_run = [], 0, 0
+    report = []
     for folder, case in load_cases(args.case):
-        posting = (folder / case["posting_file"]).read_text(encoding="utf-8")
-        provider = live or RecordedProvider(folder / RECORDING)
-        row = {"case": case["id"], "mode": "live" if live else "recorded"}
-        if not live and not (folder / RECORDING).exists():
-            row.update(status="not run", reason="no recording yet: run with --live --record")
-            not_run += 1
-            report.append(row)
-            continue
-        try:
-            evaluation, result = evaluate_fit.run(provider, case["profile"], posting, budget=budget,
-                                                  model=args.model, effort=args.effort,
-                                                  allow_flagged=bool(case.get("allow_flagged")))
-        except (ProviderError, evaluate_fit.TaskError) as exc:
-            row.update(status="error", reason=str(exc))
-            failed += 1
-            report.append(row)
-            continue
-        if args.record:
-            save_recording(folder / RECORDING, result,
-                           note=f"Recorded live output of {evaluate_fit.PROMPT_VERSION} on synthetic data.")
-        checks = grade(evaluation, case["expect"])
-        ok = all(passed for _, passed, _ in checks)
-        failed += not ok
-        row.update(status="pass" if ok else "fail", overall=evaluation.overall, band=evaluation.band,
-                   checks=[{"check": c, "passed": p, "detail": d} for c, p, d in checks],
-                   served_by=result.served_by, usage=evaluation.model["usage"], cost_usd=result.cost_usd)
+        if live:
+            provider = live
+        elif (folder / RECORDING).exists():
+            provider = RecordedProvider(folder / RECORDING)
+        else:
+            provider = _NoRecording()
+        row = run_case(folder, case, provider, budget, args)
+        row["mode"] = "live" if live else "recorded"
         report.append(row)
 
+    counts = {s: sum(r["status"] == s for r in report) for s in ("pass", "fail", "error", "not run")}
     if args.json:
-        print(json.dumps({"results": report, "spent_usd": round(budget.spent_usd, 6)}, indent=2))
+        print(json.dumps({"results": report, "counts": counts, "spent_usd": round(budget.spent_usd, 6)}, indent=2))
     else:
         for row in report:
-            print(f"{row['case']} [{row['mode']}]: {row['status'].upper()}"
-                  + (f" - {row['reason']}" if "reason" in row else f" - {row['overall']} {row['band']}"))
+            detail = row.get("reason") or (f"{row['overall']} {row['band']}" if "overall" in row else "")
+            print(f"{row['case']} [{row['mode']}, expects {row['expected']}]: {row['status'].upper()}"
+                  + (f" - {detail}" if detail else ""))
             for c in row.get("checks", []):
                 print(f"  {'ok ' if c['passed'] else 'FAIL'} {c['check']}: {c['detail']}")
             if "usage" in row:
                 print(f"  model {row['served_by']}, tokens {row['usage']}, cost "
                       + (f"${row['cost_usd']:.4f}" if row["cost_usd"] is not None else "unknown"))
-        print(f"spent this run: ${budget.spent_usd:.4f}")
-    if failed:
+        print(", ".join(f"{n} {s}" for s, n in counts.items()) + f"; spent this run: ${budget.spent_usd:.4f}")
+    if counts["fail"] or counts["error"]:
         return 1
-    return 2 if not_run else 0
+    return 2 if counts["not run"] else 0
 
 
 if __name__ == "__main__":

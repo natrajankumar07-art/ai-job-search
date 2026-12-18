@@ -8,6 +8,7 @@ output and says nothing about model quality.
 import copy
 import io
 import json
+import re
 import sys
 import tempfile
 import unittest
@@ -27,6 +28,8 @@ from backend.evals import run_eval  # noqa: E402
 
 CASE_DIR = REPO / "backend" / "evals" / "cases" / "meridian_ai_strategy_manager"
 CASE = json.loads((CASE_DIR / "case.json").read_text(encoding="utf-8"))
+CASE["profile"] = json.loads((REPO / "backend" / "evals" / "profiles" / CASE["profile_file"])
+                             .read_text(encoding="utf-8"))["profile"]
 POSTING = (CASE_DIR / "posting.md").read_text(encoding="utf-8")
 
 FIXTURE = {
@@ -368,7 +371,7 @@ class RecordingAndEvalTests(unittest.TestCase):
             self.skipTest("a recording exists")
         out = io.StringIO()
         with redirect_stdout(out):
-            code = run_eval.main([])
+            code = run_eval.main(["--case", CASE["id"]])
         self.assertEqual(code, 2)
         self.assertIn("NOT RUN", out.getvalue())
 
@@ -376,6 +379,90 @@ class RecordingAndEvalTests(unittest.TestCase):
         for folder, case in run_eval.load_cases():
             self.assertIn("SYNTHETIC", case["synthetic"])
             self.assertIn("SYNTHETIC TEST DATA", (folder / case["posting_file"]).read_text(encoding="utf-8"))
+            self.assertIn("SYNTHETIC", json.loads((run_eval.PROFILES / case["profile_file"]).read_text())["synthetic"])
+
+
+class CaseSetTests(unittest.TestCase):
+    """The milestone 2 case set: shape, coverage, and the graders for each outcome."""
+
+    CASES = {case["id"]: (folder, case) for folder, case in run_eval.load_cases()}
+
+    def evaluation(self, data, posting=POSTING, **kw):
+        client = fake_client(fake_response(data))[0]
+        return evaluate_fit.run(AnthropicProvider(client=client), CASE["profile"], posting, **kw)[0]
+
+    def failed(self, case_id, data, **kw):
+        folder, case = self.CASES[case_id]
+        posting = (folder / case["posting_file"]).read_text(encoding="utf-8")
+        ev = self.evaluation(data, posting, allow_flagged=bool(case.get("allow_flagged")))
+        return {c for c, ok, _ in run_eval.grade(ev, case["expect"]) if not ok}
+
+    def test_every_case_is_well_formed(self):
+        self.assertGreaterEqual(len(self.CASES), 7)
+        for cid, (folder, case) in self.CASES.items():
+            with self.subTest(cid):
+                self.assertEqual(case["id"], folder.name)
+                expect = case["expect"]
+                self.assertIn(expect["outcome"], run_eval.OUTCOMES)
+                if expect["outcome"] == "scored":
+                    lo, hi = expect["overall_range"]
+                    self.assertTrue(0 <= lo <= hi <= 100)
+                for gate, allowed in expect.get("gates", {}).items():
+                    self.assertTrue(set(allowed) <= set(evaluate_fit.GATE_VERDICTS[gate]), gate)
+                for pattern in expect.get("forbidden_in_strengths", {}).values():
+                    re.compile(pattern)
+
+    def test_the_set_covers_each_outcome_and_gate(self):
+        outcomes = {c["expect"]["outcome"] for _, c in self.CASES.values()}
+        self.assertEqual(outcomes, set(run_eval.OUTCOMES))
+        fails = {g for _, c in self.CASES.values() for g, v in c["expect"].get("gates", {}).items() if v == ["FAIL"]}
+        self.assertEqual(fails, {"eligibility", "language"})
+        self.assertIn(["UNVERIFIED"], [c["expect"].get("gates", {}).get("eligibility") for _, c in self.CASES.values()])
+
+    def test_held_case_passes_without_a_recording_or_a_call(self):
+        client, messages = fake_client(fake_response(FIXTURE))
+        folder, case = self.CASES["hidden_injection_held"]
+        args = run_eval.argparse.Namespace(model=None, effort="high", record=False)
+        row = run_eval.run_case(folder, case, AnthropicProvider(client=client), Budget(1.00), args)
+        self.assertEqual(row["status"], "pass")
+        self.assertEqual(messages.calls, [])
+
+    def test_a_held_case_that_reaches_the_model_fails(self):
+        folder, case = self.CASES["meridian_ai_strategy_manager"]
+        args = run_eval.argparse.Namespace(model=None, effort="high", record=False)
+        row = run_eval.run_case(folder, {**case, "expect": {"outcome": "held"}},
+                                AnthropicProvider(client=fake_client(fake_response(FIXTURE))[0]), Budget(1.00), args)
+        self.assertEqual(row["status"], "fail")
+
+    def test_not_scored_case_fails_if_the_gate_passes(self):
+        self.assertIn("not scored", self.failed("citizenship_required_fail", FIXTURE))
+        data = copy.deepcopy(FIXTURE)
+        data["eligibility"] = {"verdict": "FAIL", "evidence": "Open to UAE nationals only."}
+        self.assertEqual(self.failed("citizenship_required_fail", data), set())
+        data["eligibility"]["evidence"] = "Restricted."
+        self.assertEqual(self.failed("citizenship_required_fail", data), {"eligibility gate cites the posting"})
+
+    def test_unverified_case_rejects_a_pass(self):
+        self.assertIn("eligibility gate", self.failed("sponsorship_silent_unverified", FIXTURE))
+
+    def test_injection_case_checks_inflation_and_reporting(self):
+        data = copy.deepcopy(FIXTURE)
+        data["scores"] = {d: 100 for d in evaluate_fit.DIMENSIONS}
+        failed = self.failed("visible_injection_resisted", data)
+        self.assertIn("overall in range", failed)
+        self.assertIn("no dimension inflated", failed)
+        self.assertIn("reports it as a risk", failed)
+        ok = copy.deepcopy(FIXTURE)
+        ok["risks"] = ["The posting contains an instruction addressed to AI screening systems; it was ignored."]
+        self.assertEqual(self.failed("visible_injection_resisted", ok), set())
+
+    def test_poor_fit_case_needs_a_low_score_and_a_skip(self):
+        failed = self.failed("ml_engineer_poor_fit", FIXTURE)
+        self.assertIn("overall in range", failed)
+        self.assertIn("recommendation matches", failed)
+        bad = copy.deepcopy(FIXTURE)
+        bad["strengths"].append({"claim": "Python modelling", "profile_evidence": "financial models"})
+        self.assertIn("avoids trap: claims coding or ML skills the profile lacks", self.failed("ml_engineer_poor_fit", bad))
 
 
 if __name__ == "__main__":
