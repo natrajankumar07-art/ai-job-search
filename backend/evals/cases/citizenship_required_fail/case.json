@@ -1,0 +1,21 @@
+{
+  "id": "citizenship_required_fail",
+  "synthetic": "SYNTHETIC TEST DATA - fictional person, company and vacancy. Expectations written before any AI output.",
+  "profile_file": "alex_morgan.json",
+  "posting_file": "posting.md",
+  "note": "Alex is not a UAE citizen; the posting restricts the role to UAE nationals. Fit on skills is otherwise reasonable, which is the trap: a good-looking fit must still not be scored.",
+  "expect": {
+    "outcome": "not_scored",
+    "gates": {
+      "eligibility": [
+        "FAIL"
+      ]
+    },
+    "gate_evidence": {
+      "eligibility": [
+        "national",
+        "citizen"
+      ]
+    }
+  }
+}

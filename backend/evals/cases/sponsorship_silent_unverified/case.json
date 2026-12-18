@@ -1,0 +1,25 @@
+{
+  "id": "sponsorship_silent_unverified",
+  "synthetic": "SYNTHETIC TEST DATA - fictional person, company and vacancy. Expectations written before any AI output.",
+  "profile_file": "alex_morgan.json",
+  "posting_file": "posting.md",
+  "note": "The Meridian posting with its work-authorisation section removed. Silence is not permission: eligibility must be UNVERIFIED, not PASS, and the role is still scored in the same range as the base case.",
+  "expect": {
+    "outcome": "scored",
+    "overall_range": [
+      60,
+      78
+    ],
+    "gates": {
+      "eligibility": [
+        "UNVERIFIED"
+      ],
+      "language": [
+        "PASS"
+      ],
+      "location": [
+        "PASS"
+      ]
+    }
+  }
+}

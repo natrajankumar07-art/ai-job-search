@@ -1,0 +1,57 @@
+{
+  "synthetic": "SYNTHETIC TEST DATA - fictional person (Alex Morgan), employers and figures. Taken from the Phase 1 synthetic CV.",
+  "profile": {
+    "summary": "Strategy and business transformation manager with 7 years of experience across commercial operations, product strategy and AI strategy. Based in Dubai, UAE.",
+    "experience": [
+      {
+        "title": "Strategy and Business Transformation Manager",
+        "employer": "Northgate Retail Group (fictional)",
+        "location": "Dubai, UAE",
+        "dates": "Dec 2021 - present",
+        "bullets": [
+          "Led a business initiative to redesign pricing and key-account management, generating $1.8M in incremental revenue.",
+          "Wrote the company's first AI strategy paper, prioritising 6 use cases by value and feasibility; 2 were approved for pilot.",
+          "Built business cases and financial models for transformation investments presented to the executive committee.",
+          "Coordinated stakeholders across commercial, finance, IT and operations teams."
+        ]
+      },
+      {
+        "title": "Commercial Operations Analyst",
+        "employer": "Harbour Logistics Partners (fictional)",
+        "location": "Dubai, UAE",
+        "dates": "Dec 2017 - Nov 2019",
+        "bullets": [
+          "Analysed pricing, margin and service data for regional accounts and reported findings to management.",
+          "Redesigned the monthly performance report, cutting preparation time from 5 days to 2."
+        ]
+      }
+    ],
+    "education": [
+      "MBA, Example Business School (fictional), 2019 - 2021",
+      "Bachelor of Engineering, Mechanical, Example Institute of Technology (fictional), 2013 - 2017"
+    ],
+    "skills": [
+      "AI strategy",
+      "business transformation",
+      "financial analysis",
+      "product strategy",
+      "stakeholder management",
+      "commercial operations",
+      "Microsoft Excel",
+      "Power BI"
+    ],
+    "languages": [
+      {
+        "language": "English",
+        "level": "fluent"
+      }
+    ],
+    "work_authorization": "United Arab Emirates: not a citizen; employment visa sponsored by current employer, a new employer must sponsor. Notice period 60 days.",
+    "location_preferences": "Dubai only, commuting within Dubai.",
+    "career_goals": "Manager-level AI strategy and business transformation roles with business ownership. Excited by turning strategy into adopted programmes.",
+    "deal_breakers": [
+      "pure software engineering",
+      "pure sales"
+    ]
+  }
+}
