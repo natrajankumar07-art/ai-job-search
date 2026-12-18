@@ -54,6 +54,13 @@ class ApplyRunsThePageCountCheck(unittest.TestCase):
             "Step 5b must run verify_pdf.py --pages 1 on the cover letter",
         )
 
+    def test_one_page_exception_is_documented_not_default(self):
+        self.assertIn("run the CV line with `--pages 1` instead", self.step_5b)
+        guide = (REPO / ".claude" / "skills" / "job-application-assistant" / "05-cv-templates.md").read_text(encoding="utf-8")
+        self.assertIn("Never pad to reach 2 pages", guide)
+        self.assertIn("more than 35% empty", guide)
+        self.assertIn("Do not restate an experience bullet", guide)
+
     def test_page_count_runs_before_the_layout_measurement(self):
         # verify_layout.py's own docstring declines to check page count because
         # verify_pdf.py --pages does; the deferral only holds if that runs first.

@@ -1,5 +1,5 @@
 ---
-framework_version: 1.4.12
+framework_version: 1.4.13
 ---
 
 # CV Templates and Tailoring Guide
@@ -20,7 +20,7 @@ All CVs use the moderncv LaTeX package with the "banking" style and "blue" color
 cd cv && lualatex -interaction=nonstopmode main_<company>_<role>.tex
 ```
 
-Expected output: `Output written on main_<company>_<role>.pdf (2 pages, ...)`. Any page count other than 2 is a failure that must be fixed before presenting to the user.
+Expected output: `Output written on main_<company>_<role>.pdf (2 pages, ...)`, or `(1 page, ...)` under the one-page exception in **Page count** below. Any other page count is a failure that must be fixed before presenting to the user.
 
 ### Missing LaTeX packages
 
@@ -208,7 +208,9 @@ Statements labeled *[Used for: <company>_<role>]* were extracted from archived a
 ### Core Competencies / Skills Section (Best Practice)
 Reorder and emphasize based on the role. Use bold category labels.
 
-List **5-7 key competencies** in bullet format, tailored to the specific job. For each competency, briefly explain how it adds value to the position.
+List **5-7 key competencies** in bullet format, tailored to the specific job: a bold label (the posting's term where it truthfully applies) followed by the skills, methods or tools behind it.
+
+**Do not restate an experience bullet.** A competency line that repeats an achievement already written under Professional Experience (the same metric, project or sentence) adds length, not evidence, and makes a short CV look padded. Name the capability and let the experience section carry the proof; cite a fact here only if it appears nowhere else on the CV. If a label has nothing behind it except a fact already shown below, drop the label.
 
 Use the posting's own core term in the matching bullet's bold label when it truthfully applies and is a hard keyword (per `10-echo-traps.md`) - ATS and skim-reading hiring managers match literally, and "MLOps" in a heading outperforms a paraphrase like "ML Deployment".
 
@@ -304,7 +306,7 @@ Related trap: a bullet whose text begins with a literal `[` must be braced - `\i
 After writing the CV and before presenting to the user, always compile and visually inspect the PDF. Iterate until the layout is clean. Workflow:
 
 1. Run `lualatex -interaction=nonstopmode main_<company>_<role>.tex` (a missing `.sty`/`.cls`: see **Missing LaTeX packages** above)
-2. Check the output page count: must be exactly 2
+2. Check the output page count: must be exactly 2, or exactly 1 under the one-page exception in **Page count** below
 3. Read the PDF via the Read tool and visually inspect both pages
 4. Check for **orphaned entries**: a `\cventry` title line must never sit alone at the bottom of page 1 with its bullets on page 2
 
@@ -374,9 +376,15 @@ Two independent causes, both easy to avoid:
 
 **Cause 1 is mechanical in step 5d**: `python3 tools/verify_pdf.py cv/main_<company>_<role>.pdf --ascii-dates` scans the raw text layer for a year joined to a Unicode dash and exits 1 naming each hit with its code point (`U+2013 in 'Role Title 2016–2024'`). It deliberately reads the raw layer: the fold that lets `--contains "2016-2024"` match what the template renders maps that same en-dash back to `-`, so `--contains` can never see this. A year on either side of the dash is enough, so `Mar 2016 – Jul 2016` and `2016 – Present` are caught too; a numeric range with no year (`EUR 600k–1M`) is left alone. **Cause 2 stays a read-through check**: after extracting the text layer, confirm every experience entry shows a start *and* an end. Because both failures are silent and invisible in the PDF, the candidate otherwise discovers them only while filling in the application form.
 
-## Page Budget - Hard 2-Page Limit
+## Page count: two, or one when the facts are thin
 
-The CV **must** fit on exactly 2 pages when compiled. Use these content limits as a guide:
+The CV is **2 pages** by default. It is **1 page** only when the candidate's true, relevant content cannot fill two: after every real fact from `01-candidate-profile.md`, the master CV and `CLAUDE.md` that bears on the role is in, the second page would still be more than 35% empty (the threshold at which `tools/verify_layout.py` fails a final page). Then lay the CV out on one page. **Never pad to reach 2 pages**: no restated bullets, no repeated achievements in Core Competencies, no stretched spacing and no filler sections. Never 3 pages.
+
+A one-page CV is checked with `verify_pdf.py --pages 1`, and the Step 6 report says that the one-page exception was used and why (for example "7 years, two roles: true content fills about 1.1 pages"). If the CV overflows one page by a little, prefer the relevance-weighted cuts below to a near-empty second page.
+
+## Page Budget - Two-Page CV
+
+A two-page CV **must** fit on exactly 2 pages when compiled. Use these content limits as a guide:
 
 | Section | Max budget |
 |---------|-----------|
