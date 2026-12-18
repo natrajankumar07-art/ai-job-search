@@ -1,4 +1,16 @@
-# Phase 2 backend (AI core). Install only when running against the live API:
+# Phase 2 backend.
 #   python3 -m pip install -r backend/requirements.txt
-# Tests and recorded evaluations run without it.
+# The AI core tests and recorded evaluations run without any of these; the platform
+# tests (tests/test_backend_platform.py) skip unless psycopg2, starlette and the
+# PostgreSQL server binaries are installed.
+
+# AI core: needed only for live Claude API calls.
 anthropic>=2.22,<3
+
+# Phase 2.3 API and database (versions tested: starlette 1.3.1, pydantic 2.11.7,
+# psycopg2 2.9.12, uvicorn 0.49.0, httpx 0.28.1 for starlette's TestClient).
+starlette>=1.0,<2
+pydantic>=2.7,<3
+psycopg2-binary>=2.9,<3
+uvicorn>=0.30,<1
+httpx>=0.27,<1

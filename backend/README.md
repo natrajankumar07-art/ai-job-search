@@ -129,3 +129,99 @@ posting and schema): change any of them and it is refused until recorded again.
 Web API, PostgreSQL with row-level security, the job queue and workers, identity,
 encrypted documents, drafting tasks, and per-tenant budgets. Nothing here can send
 email, approve, submit or write to the tracker.
+
+## Phase 2.3: API, database and workers
+
+Built on the AI core above, without changing it. PostgreSQL holds all data; a Starlette
+API (`/api/v1`) serves it; workers take jobs from a PostgreSQL queue. All data used in
+tests is synthetic, and no test calls the Claude API.
+
+| Path | Purpose |
+|---|---|
+| `db/migrations/*.sql` | Schema (0001) and tenant isolation (0002), plain SQL |
+| `db/migrate.py` | Applies migrations in order, one transaction each; refuses edited ones |
+| `db/ephemeral.py` | Throwaway local PostgreSQL on a Unix socket (tests, development) |
+| `app/db.py` | `Database.tenant(org_id)`: every query runs as `jobsearch_app` with the organization set |
+| `app/repositories.py` | Tenant-scoped data access |
+| `app/services.py` | Posting ingestion (through `posting_guard`) and evaluation requests |
+| `app/jobs.py`, `app/worker.py` | Job queue, retry policy and handlers |
+| `app/audit.py` | Hash-chained, append-only audit log per organization |
+| `app/usage.py` | AI cost per organization: confirmed spend and reservations kept apart |
+| `app/provisioning.py` | Users, organizations, memberships (owner connection only) |
+| `api/app.py` | HTTP API |
+
+**Tenant isolation.** Every tenant table has `org_id`, `UNIQUE (org_id, id)` and
+composite foreign keys, so no row can point at another organization's row. Row-level
+security is enabled and forced on all of them. The API and workers run every query as
+`jobsearch_app` (owns no table, cannot bypass RLS) inside a transaction that sets
+`app.org_id` with `SET LOCAL`; with no organization set, it sees nothing. Another
+organization's data answers 404, like data that does not exist. Users, organizations
+and memberships are created only through the owner connection.
+
+**Authentication.** Not built yet (OIDC is planned). Without an authenticator every
+tenant endpoint answers 401. For local development, `BACKEND_DEV_AUTH=1` enables a
+header-based mode (`X-Dev-User-Id`); it is refused when `BACKEND_ENV=production`. The
+organization (`X-Organization-Id`) is checked against the database on every request.
+
+**Jobs.** `queued -> running -> succeeded | failed | dead`, with leases, so a job
+whose worker dies is picked up again. Idempotency keys are unique per organization and
+kind. An AI evaluation gets one attempt (a retried call is billed again); other kinds
+retry up to three times with exponential backoff. Handlers exist for `evaluate_fit`,
+`ingest_posting` (text submitted to the API; nothing is fetched from portals) and
+`update_application_status` (records a status; never submits or sends anything).
+`process_resume` has no handler yet: such a job fails with "no handler".
+
+**Evaluations.** `POST /api/v1/evaluations` queues a job (202). The worker runs the
+existing `evaluate_fit.run`. Before a live call it reserves the worst case in
+`usage_records` (committed, so a crash leaves the hold in place), then calls with no
+transaction open, then settles the hold: confirmed cost, a confirmed zero when not
+billed, or a reservation that stays until a person reconciles it
+(`POST /api/v1/usage/{id}/reconcile`). Each organization has a monthly AI budget
+counting confirmed spend plus open reservations. A flagged posting is refused (409)
+unless `allow_flagged` is set after a person has read the findings. The worker has no
+model provider unless started with `--provider anthropic`.
+
+**Audit.** Each event's hash covers the previous one; `GET /api/v1/audit-events/verify`
+recomputes the chain. The table refuses UPDATE and DELETE. Details carry ids, counts,
+verdicts and short labels only; profile data, posting text, notes, emails, names and
+credentials are dropped or redacted.
+
+### Endpoints (`/api/v1`)
+
+| Method and path | |
+|---|---|
+| `GET /health`, `GET /ready` | Liveness; database and migration check (503 when not ready) |
+| `GET /me` | Caller, organization and role |
+| `GET, POST /candidate-profiles`; `GET, PATCH, DELETE /candidate-profiles/{id}` | Candidate profiles |
+| `GET, POST /candidate-profiles/{id}/resumes` | Resume metadata (no contents) |
+| `GET, POST /job-sources` | Where postings come from |
+| `GET, POST /job-postings`; `GET /job-postings/{id}` (`?include=text`) | Postings, gated and de-duplicated |
+| `POST /job-postings/ingest` | Same, as a background job (202) |
+| `GET, POST /evaluations`; `GET /evaluations/{id}` | Queue and read fit evaluations |
+| `GET, POST /applications`; `GET /applications/{id}` | Application tracking |
+| `GET, POST /applications/{id}/events` | Status changes and notes |
+| `GET /jobs/{id}` | Background job status |
+| `GET /usage`; `POST /usage/{id}/reconcile` | Monthly AI usage; reconcile a hold (owner, admin) |
+| `GET /audit-events`; `GET /audit-events/verify` | Audit trail and chain check |
+
+Errors always look like `{"error": {"code", "message", "details"}}`.
+
+### Running locally
+
+```bash
+python3 -m pip install -r backend/requirements.txt          # if not installed
+# A local PostgreSQL 13+; for example a throwaway one:
+python3 - <<'PY'
+from backend.db.ephemeral import EphemeralPostgres
+pg = EphemeralPostgres().start(); print(pg.create_database("jobsearch")); print("data dir:", pg.dir)
+PY
+export DATABASE_URL="host=/tmp/pgXXXX port=54329 dbname=jobsearch user=postgres"   # from the output
+python3 -m backend.db.migrate                                # apply migrations
+python3 -m backend.app.provisioning seed-dev                 # synthetic org, owner and viewer ids
+BACKEND_DEV_AUTH=1 python3 -m uvicorn backend.api.app:app --port 8000
+python3 -m backend.app.worker --loop                         # second terminal; no AI provider
+curl -s localhost:8000/api/v1/ready
+```
+
+Tests: `python3 -B -m unittest tests.test_backend_platform` (starts and removes its own
+throwaway PostgreSQL).
