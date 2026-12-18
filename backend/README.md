@@ -88,6 +88,22 @@ request headers, the profile and the posting are never included. `--json` gives 
 same details per case under `diagnostics`. Exit codes: 0 all
 passed, 1 a failure or error, 2 a case has no recording yet.
 
+**One call, one request.** The Anthropic SDK retries a failed request twice by default,
+and each retry is billed separately, so one failed call could bill three times while
+the budget checked it once. `AnthropicProvider` turns retries off on every client it
+uses (`max_retries=0`) and refuses a client whose retries cannot be turned off. A
+failed call is reported, held in the budget if its billing is unknown, and not re-sent;
+running the case again is a new call that goes through the budget check. The summary's
+`calls_authorised` is the number of calls that passed the check, which with retries
+off is the number of API requests the run started. (A server-side fallback happens
+inside that one request; its cost is in the worst case above.)
+
+**gzip only.** Every request sends `Accept-Encoding: gzip`. With an old brotli library
+installed (for example `brotlicffi` below 1.2 in a conda base environment), `httpx2`
+asks for brotli and then fails to decode the reply; the API has already processed and
+billed the call, and the SDK reports it as `Connection error.` with a `TypeError`
+cause. Asking for gzip only avoids that whatever is installed.
+
 ### Evaluation cases
 
 Each case states its expected outcome: `scored` (overall score in a range), `not_scored`

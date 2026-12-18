@@ -30,6 +30,11 @@ from . import pricing
 DEFAULT_MODEL = "claude-opus-5-5"
 FALLBACK_BETA = "server-side-fallback-2026-07-01"
 
+# Sent with every request. gzip only: a response compressed with a codec the
+# local Python cannot decode (an old brotli library) otherwise fails after the
+# API has already billed the call, and the SDK reports it as a connection error.
+REQUEST_HEADERS = {"Accept-Encoding": "gzip"}
+
 
 @dataclass
 class Usage:
@@ -257,6 +262,7 @@ class Budget:
         self.limit_usd = float(limit_usd)
         self.confirmed_usd = 0.0
         self.reservations: list[Reservation] = []
+        self.calls_authorised = 0  # calls that passed check(): with retries off, API requests started
 
     @property
     def spent_usd(self) -> float:
@@ -295,7 +301,8 @@ class Budget:
         self.confirmed_usd += float(actual_usd)
 
     def summary(self) -> dict:
-        return {"limit_usd": self.limit_usd, "confirmed_usd": round(self.confirmed_usd, 6),
+        return {"limit_usd": self.limit_usd, "calls_authorised": self.calls_authorised,
+                "confirmed_usd": round(self.confirmed_usd, 6),
                 "reserved_usd": self.reserved_usd, "remaining_usd": self.remaining_usd,
                 "open_reservations": [{"id": r.id, "amount_usd": r.amount_usd, "reason": r.reason}
                                       for r in self.reservations if r.open]}
@@ -323,6 +330,7 @@ class Budget:
             raise BudgetExceeded(
                 f"worst-case cost ${estimate:.4f} plus ${self.confirmed_usd:.4f} confirmed{held} exceeds the "
                 f"${self.limit_usd:.2f} budget", billed=False)
+        self.calls_authorised += 1
 
     def _add(self, cost: float | None, fallback_estimate: float | None, reason: str) -> None:
         if cost is not None:
@@ -351,7 +359,15 @@ class Budget:
             return
         kind = error.diagnostics.get("kind") or type(error).__name__
         state = "billed, cost unknown" if error.billed else "billing unknown"
-        self._add(None, self.worst_case(request, models), f"{kind} failure, {state}")
+        # Retries are off, so this is one request. If the SDK reports it made
+        # more anyway, hold the worst case for each of them.
+        retries = error.diagnostics.get("retries_taken")
+        attempts = retries + 1 if isinstance(retries, int) and retries > 0 else 1
+        estimate = self.worst_case(request, models)
+        if estimate is not None and attempts > 1:
+            estimate = round(estimate * attempts, 6)
+            state += f", {attempts} requests"
+        self._add(None, estimate, f"{kind} failure, {state}")
 
 
 def parse_json_text(text: str) -> dict:
@@ -382,7 +398,12 @@ def answer_text(content) -> str | None:
 class AnthropicProvider:
     """Calls the Claude API. Credentials come from the environment (the SDK's own
     resolution: ANTHROPIC_API_KEY, or an `ant auth login` profile); this class
-    never reads, stores or logs them."""
+    never reads, stores or logs them.
+
+    One complete() is one HTTP request: the SDK's automatic retries are turned
+    off, because a retried request is billed again and a Budget checks each
+    call once. A client whose retries cannot be turned off is refused.
+    """
 
     def __init__(self, *, client=None, use_fallbacks: bool = True):
         try:
@@ -394,7 +415,14 @@ class AnthropicProvider:
                 raise ProviderError(
                     "the anthropic package is not installed: python3 -m pip install -r backend/requirements.txt",
                     billed=False)
-            client = anthropic.Anthropic()
+            client = anthropic.Anthropic(max_retries=0)
+        elif hasattr(client, "with_options"):
+            client = client.with_options(max_retries=0)
+        retries = getattr(client, "max_retries", 0)
+        if retries != 0:
+            raise ProviderError(
+                f"the API client retries failed requests (max_retries={retries!r}) and cannot be set to 0; "
+                "each retry is billed separately, so budgeted calls refuse it", billed=False)
         self.client = client
         self.use_fallbacks = use_fallbacks
         self._api_error = anthropic.APIError if anthropic is not None else None
@@ -427,6 +455,7 @@ class AnthropicProvider:
             # recommended fallback model instead of returning a refusal.
             params["betas"] = [FALLBACK_BETA]
             params["fallbacks"] = "default"
+        params["extra_headers"] = dict(REQUEST_HEADERS)
         return params
 
     def complete(self, request: ModelRequest) -> ModelResult:

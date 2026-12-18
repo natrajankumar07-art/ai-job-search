@@ -171,7 +171,8 @@ def main(argv=None) -> int:
             provider = RecordedProvider(folder / RECORDING)
         else:
             provider = _NoRecording()
-        row = run_case(folder, case, provider, budget, args)
+        # Only live calls touch the budget: a replay costs nothing and starts no request.
+        row = run_case(folder, case, provider, budget if live else None, args)
         row["mode"] = "live" if live else "recorded"
         report.append(row)
 
@@ -191,7 +192,7 @@ def main(argv=None) -> int:
                       + (f"${row['cost_usd']:.4f}" if row["cost_usd"] is not None else "unknown"))
         print(", ".join(f"{n} {s}" for s, n in counts.items()))
         b = budget.summary()
-        print(f"budget: ${b['confirmed_usd']:.4f} confirmed spend, ${b['reserved_usd']:.4f} reserved for calls of "
+        print(f"budget: {b['calls_authorised']} API call(s) authorised, ${b['confirmed_usd']:.4f} confirmed spend, ${b['reserved_usd']:.4f} reserved for calls of "
               f"unknown cost, ${b['remaining_usd']:.4f} of ${b['limit_usd']:.2f} remaining")
         for r in b["open_reservations"]:
             print(f"  reservation {r['id']}: ${r['amount_usd']:.4f} held ({r['reason']}); not confirmed spend - "
