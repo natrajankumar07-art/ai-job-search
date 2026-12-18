@@ -3,7 +3,9 @@
 Ported from /apply Step 1 and 04-job-evaluation.md. The division of labour:
 
 - tools/posting_guard.py cleans the posting first and reports hidden or
-  instruction-shaped content (the same gate the local workflow uses).
+  instruction-shaped content (the same gate the local workflow uses). A
+  flagged posting is held before any call (PostingNeedsReview) until the user
+  has read the findings and passes allow_flagged=True, as /apply asks first.
 - The model judges: the gates, four dimension scores, and evidence-backed
   strengths, gaps and risks, in a fixed JSON schema.
 - Code decides: the overall score and band come from tools/rank_state.py's
@@ -16,11 +18,12 @@ Only the profile fields this task needs are sent (PROFILE_FIELDS).
 from __future__ import annotations
 
 import json
+import re
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..provider import Budget, ModelProvider, ModelRequest, ModelResult, ProviderError
+from ..provider import Budget, ModelProvider, ModelRequest, ModelResult, ProviderError, possible_models
 
 TOOLS = Path(__file__).resolve().parents[3] / "tools"
 if str(TOOLS) not in sys.path:
@@ -152,11 +155,32 @@ class TaskError(Exception):
     """The task could not produce an evaluation."""
 
 
+class PostingNeedsReview(TaskError):
+    """posting_guard flagged the posting; nothing was sent to the model."""
+
+    def __init__(self, verdict: str, findings: dict):
+        super().__init__(verdict + " (pass allow_flagged=True after reviewing the findings)")
+        self.verdict = verdict
+        self.findings = findings
+
+
+# The tags that delimit the two inputs in the user message. Any occurrence
+# inside an input is neutralised so the input cannot close its own block and
+# open a forged one.
+_DELIMITER = re.compile(r"<\s*/?\s*(job_posting|candidate_profile)\b[^>]*>", re.IGNORECASE)
+GUARD_FINDING_KEYS = ("instruction_like", "hidden_urls", "homoglyph_runs", "invisible_text", "hidden_blocks")
+
+
+def neutralise_delimiters(text: str) -> str:
+    return _DELIMITER.sub(lambda m: "[" + m.group(0)[1:-1].strip() + "]", text)
+
+
 @dataclass
 class FitEvaluation:
     prompt_version: str
     guard_verdict: str
     guard_needs_review: bool  # posting_guard raised a warning the user should see
+    guard_findings: dict  # what the guard flagged or removed, for the user to read
     gates: dict
     scores: dict
     overall: int | None  # None when a gate failed: not scored
@@ -171,7 +195,7 @@ class FitEvaluation:
     def to_dict(self) -> dict:
         return {
             "task": TASK, "prompt_version": self.prompt_version, "guard_verdict": self.guard_verdict,
-            "guard_needs_review": self.guard_needs_review, "gates": self.gates, "scores": self.scores,
+            "guard_needs_review": self.guard_needs_review, "guard_findings": self.guard_findings, "gates": self.gates, "scores": self.scores,
             "overall": self.overall, "band": self.band, "scored": self.scored,
             "strengths": self.model_output["strengths"], "gaps": self.model_output["gaps"],
             "risks": self.model_output["risks"], "recommendation": self.model_output["recommendation"],
@@ -185,8 +209,9 @@ def minimal_profile(profile: dict) -> dict:
 
 
 def build_user_message(profile: dict, posting_text: str) -> str:
-    return ("<candidate_profile>\n" + json.dumps(minimal_profile(profile), indent=2, ensure_ascii=False)
-            + "\n</candidate_profile>\n\n<job_posting>\n" + posting_text + "\n</job_posting>")
+    profile_json = json.dumps(minimal_profile(profile), indent=2, ensure_ascii=False)
+    return ("<candidate_profile>\n" + neutralise_delimiters(profile_json)
+            + "\n</candidate_profile>\n\n<job_posting>\n" + neutralise_delimiters(posting_text) + "\n</job_posting>")
 
 
 def build_request(profile: dict, posting_text: str, *, model: str | None = None, effort: str = "high") -> ModelRequest:
@@ -196,36 +221,74 @@ def build_request(profile: dict, posting_text: str, *, model: str | None = None,
                         effort=effort, **kwargs)
 
 
+def _object(value, where: str) -> dict:
+    if not isinstance(value, dict):
+        raise TaskError(f"{where} must be an object")
+    return value
+
+
+def _items(value, where: str, fields: tuple[str, ...]) -> list:
+    if not isinstance(value, list):
+        raise TaskError(f"{where} must be a list")
+    for item in value:
+        if fields:
+            _object(item, f"an item in {where}")
+            for f in fields:
+                if not isinstance(item.get(f), str):
+                    raise TaskError(f"{where}[].{f} must be text")
+        elif not isinstance(item, str):
+            raise TaskError(f"{where} must hold text")
+    return value
+
+
 def validate_output(data: dict) -> dict:
-    """Check the parts structured output cannot enforce (ranges, non-empty text)."""
+    """Check shape and the parts structured output cannot enforce (ranges,
+    non-empty text). Any malformed input raises TaskError, never another error."""
+    _object(data, "output")
     for gate, verdicts in GATE_VERDICTS.items():
-        if data.get(gate, {}).get("verdict") not in verdicts:
+        if _object(data.get(gate), gate).get("verdict") not in verdicts:
             raise TaskError(f"{gate}.verdict missing or not one of {verdicts}")
-    scores = data.get("scores") or {}
+    scores = _object(data.get("scores"), "scores")
+    _object(data.get("score_notes"), "score_notes")
+    _items(data.get("strengths"), "strengths", ("claim", "profile_evidence"))
+    _items(data.get("gaps"), "gaps", ("gap", "posting_requirement", "severity"))
+    _items(data.get("risks"), "risks", ())
+    _items(data.get("questions_for_candidate"), "questions_for_candidate", ())
     for d in DIMENSIONS:
         v = scores.get(d)
         if isinstance(v, bool) or not isinstance(v, int) or not 0 <= v <= 100:
             raise TaskError(f"scores.{d} must be a whole number from 0 to 100, got {v!r}")
     if not str(data.get("recommendation") or "").strip():
         raise TaskError("recommendation is empty")
-    for item in data.get("strengths") or []:
-        if not str(item.get("profile_evidence") or "").strip():
+    for item in data["strengths"]:
+        if not item["profile_evidence"].strip():
             raise TaskError("a strength has no profile evidence")
     return data
 
 
 def run(provider: ModelProvider, profile: dict, posting: str, *, budget: Budget | None = None,
-        model: str | None = None, effort: str = "high") -> tuple[FitEvaluation, ModelResult]:
+        model: str | None = None, effort: str = "high",
+        allow_flagged: bool = False) -> tuple[FitEvaluation, ModelResult]:
     cleaned, findings = posting_guard.guard(posting, "auto")
     verdict = findings["verdict"]
     if verdict == posting_guard.NO_TEXT_VERDICT or not cleaned.strip():
         raise TaskError(verdict)
+    needs_review = verdict.startswith("posting_guard: ⚠")
+    guard_findings = {k: findings.get(k) for k in GUARD_FINDING_KEYS}
+    if needs_review and not allow_flagged:
+        raise PostingNeedsReview(verdict, guard_findings)
     request = build_request(profile, cleaned, model=model, effort=effort)
+    models = possible_models(provider, request)
     if budget is not None:
-        budget.check(request)
-    result = provider.complete(request)
+        budget.check(request, models)
+    try:
+        result = provider.complete(request)
+    except ProviderError as exc:
+        if budget is not None:
+            budget.charge_failure(exc, request, models)
+        raise
     if budget is not None:
-        budget.charge(result)
+        budget.charge(result, request)
     data = validate_output(result.data)
 
     gates = {g: dict(data[g]) for g in GATE_VERDICTS}
@@ -235,7 +298,8 @@ def run(provider: ModelProvider, profile: dict, posting: str, *, budget: Budget 
     evaluation = FitEvaluation(
         prompt_version=PROMPT_VERSION,
         guard_verdict=verdict,
-        guard_needs_review=verdict.startswith("posting_guard: ⚠"),
+        guard_needs_review=needs_review,
+        guard_findings=guard_findings,
         gates=gates,
         scores=scores,
         overall=overall,
@@ -248,5 +312,6 @@ def run(provider: ModelProvider, profile: dict, posting: str, *, budget: Budget 
     return evaluation, result
 
 
-__all__ = ["run", "build_request", "validate_output", "FitEvaluation", "TaskError", "ProviderError",
+__all__ = ["run", "build_request", "validate_output", "FitEvaluation", "TaskError", "PostingNeedsReview",
+           "ProviderError", "neutralise_delimiters",
            "PROMPT_VERSION", "OUTPUT_SCHEMA", "SYSTEM_PROMPT", "PROFILE_FIELDS"]

@@ -23,17 +23,24 @@ CACHE_WRITE_MULTIPLIER = 1.25
 class Price:
     input: float  # USD per million input tokens
     output: float  # USD per million output tokens
-    cache_read: float  # USD per million cache-read tokens
+    cache_read: float | None  # USD per million cache-read tokens; None when not published in the source
 
 
 PRICES = {
     "claude-opus-5-5": Price(input=4.00, output=20.00, cache_read=0.20),
     "claude-sonnet-5-5": Price(input=2.00, output=10.00, cache_read=0.10),
-    # Haiku 5.5 prices apply to prompts up to 100K tokens; its cache-read price
-    # is not in the source, so cache reads are left unpriced (see cost()).
-    "claude-haiku-5-5": Price(input=0.10, output=0.50, cache_read=float("nan")),
-    "claude-opus-4-8": Price(input=5.00, output=25.00, cache_read=float("nan")),
+    # Haiku 5.5 prices apply to prompts up to 100K tokens. Cache-read prices not
+    # in the source are None, so a call with cache reads gets no cost (see cost_usd).
+    "claude-haiku-5-5": Price(input=0.10, output=0.50, cache_read=None),
+    # Server-side fallback targets (see FALLBACK_TARGETS).
+    "claude-opus-5": Price(input=5.00, output=25.00, cache_read=None),
+    "claude-opus-4-8": Price(input=5.00, output=25.00, cache_read=None),
 }
+
+# Models the API may rerun a declined request on with `fallbacks: "default"`.
+# The source lists claude-opus-4-8 and claude-opus-5 as the supported targets;
+# budgets assume the dearest of them.
+FALLBACK_TARGETS = ("claude-opus-4-8", "claude-opus-5")
 
 
 def cost_usd(model: str, *, input_tokens: int, output_tokens: int,
@@ -42,7 +49,7 @@ def cost_usd(model: str, *, input_tokens: int, output_tokens: int,
     price = PRICES.get(model)
     if price is None:
         return None
-    if cache_read_tokens and price.cache_read != price.cache_read:  # NaN: unknown
+    if cache_read_tokens and price.cache_read is None:
         return None
     total = (input_tokens * price.input
              + output_tokens * price.output

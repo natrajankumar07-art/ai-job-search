@@ -62,7 +62,9 @@ def main(argv=None) -> int:
     ap.add_argument("--case", help="run one case by id")
     ap.add_argument("--model", default=None, help="model id (default: the provider default)")
     ap.add_argument("--effort", default="high", choices=["low", "medium", "high", "xhigh", "max"])
-    ap.add_argument("--budget-usd", type=float, default=1.00, help="stop before a call that could exceed this")
+    ap.add_argument("--budget-usd", type=float, default=1.00,
+                    help="stop before a call whose worst case (with a fallback) could exceed this; "
+                         "failed but billed calls are charged too")
     ap.add_argument("--json", action="store_true", help="print results as JSON")
     args = ap.parse_args(argv)
     if args.record and not args.live:
@@ -82,7 +84,8 @@ def main(argv=None) -> int:
             continue
         try:
             evaluation, result = evaluate_fit.run(provider, case["profile"], posting, budget=budget,
-                                                  model=args.model, effort=args.effort)
+                                                  model=args.model, effort=args.effort,
+                                                  allow_flagged=bool(case.get("allow_flagged")))
         except (ProviderError, evaluate_fit.TaskError) as exc:
             row.update(status="error", reason=str(exc))
             failed += 1

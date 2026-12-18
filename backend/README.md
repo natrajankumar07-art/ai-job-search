@@ -20,20 +20,28 @@ Alex Morgan / Meridian Technologies case from the Phase 1 run.
 
 ## How a call works
 
-1. `tools/posting_guard.py` cleans the posting. Hidden or instruction-shaped content is
-   removed and flagged (`guard_needs_review`); an empty posting stops before any call.
-2. Only the profile fields the task needs are sent (`PROFILE_FIELDS`): no contact details.
-   The posting is wrapped in `<job_posting>` and the prompt treats it as data.
+1. `tools/posting_guard.py` cleans the posting; an empty posting stops before any call.
+   If the guard flags the posting (instruction-like lines, hidden text, mixed scripts),
+   the task raises `PostingNeedsReview` with the findings and sends nothing, as `/apply`
+   asks first. Pass `allow_flagged=True` only after a person has read them; the findings
+   are then kept on the result (`guard_findings`).
+2. Only the profile fields the task needs are sent (`PROFILE_FIELDS`). Contact details
+   are not among them, but free text such as `summary` is sent as written. The posting is
+   wrapped in `<job_posting>`, and any delimiter tag inside either input is neutralised
+   so an input cannot close its block and forge another. The prompt treats the posting
+   as data.
 3. The model returns gates, four dimension scores and evidence-backed strengths, gaps
    and risks, constrained by `output_config.format` (JSON schema).
 4. Code computes the overall score and band with `tools/rank_state.py`, the same weights
    and bands as `/rank`. A FAIL on any gate means no overall score.
-5. Each result carries the model that served it, token counts, cost and request id.
+5. Each result carries the model that served it, token counts, cost, request id and a
+   SHA-256 fingerprint of the request.
 
 Model settings: `claude-opus-5-5`, effort `high`. Thinking is always on for this model,
 so the request sets effort only. Server-side `fallbacks: "default"` is on, so a safety
 decline is retried on Anthropic's recommended fallback model; a final refusal raises
-`ModelRefused`. The system prompt is marked for prompt caching, but it is shorter than
+`ModelRefused`. The answer is read after the last `fallback` block, so a declined
+model's partial text is never parsed as the answer. The system prompt is marked for prompt caching, but it is shorter than
 the minimum cacheable length, so expect `cache_read_tokens` of 0 until shared
 instructions grow.
 
@@ -50,12 +58,22 @@ python3 -m backend.evals.run_eval --live --record    # billed; saves a recording
 ```
 
 Live runs use credentials from your environment (`ant auth login`, or
-`ANTHROPIC_API_KEY`), which the code never reads or logs. `--budget-usd` (default
-1.00) stops before any call whose worst-case cost would exceed it. Exit codes: 0 all
+`ANTHROPIC_API_KEY`), which the code never reads or logs.
+
+**Budget.** `--budget-usd` (default 1.00) refuses a call whose worst case could take
+spending past the limit. The worst case is full `max_tokens` output at the requested
+model's price plus the same at the dearest fallback model, because a decline after
+output starts bills both: about $0.76 per `evaluate_fit` call. Calls that fail after
+the API billed them (refusal, truncation, unreadable output) are charged their reported
+cost; a failure whose cost is unknown is charged the worst case. A request the API
+rejected with an error status is not charged. The estimate counts one token per two
+characters, which is pessimistic but not a guarantee. Exit codes: 0 all
 passed, 1 a failure or error, 2 a case has no recording yet.
 
 The gap check is a keyword match, so a pass still needs a person to read the gaps.
-A case without a recording is reported as **not run**, never as passed.
+A case without a recording is reported as **not run**, never as passed. A recording
+replays only for the exact request it was made from (model, settings, prompt, profile,
+posting and schema): change any of them and it is refused until recorded again.
 
 ## Not in this milestone
 
