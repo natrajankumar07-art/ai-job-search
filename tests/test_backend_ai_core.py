@@ -487,7 +487,7 @@ class RaisingMessages:
         raise self.exc
 
 
-def raising_provider(exc, max_retries=2):
+def raising_provider(exc, max_retries=0):
     messages = RaisingMessages(exc)
     client = SimpleNamespace(beta=SimpleNamespace(messages=messages), messages=messages, max_retries=max_retries)
     provider = AnthropicProvider(client=client)
@@ -522,7 +522,7 @@ class DiagnosticsTests(unittest.TestCase):
             self.assertNotIn(secret, text)
 
     def test_connection_error_keeps_cause_chain_and_retries(self):
-        exc = chained(FakeConnectionError("Connection error.", _FakeRequest(retries_taken=2)),
+        exc = chained(FakeConnectionError("Connection error.", _FakeRequest(retries_taken=0)),
                       RuntimeError("wrapped"), ConnectionRefusedError(61, "Connection refused"))
         error = self.fail_with(exc)
         d = error.diagnostics
@@ -531,9 +531,9 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertEqual(d["error_type"], "FakeConnectionError")
         self.assertEqual(d["cause_chain"], ["RuntimeError", "ConnectionRefusedError"])
         self.assertEqual(d["os_error"], "errno 61: Connection refused")
-        self.assertEqual((d["retries_taken"], d["max_retries"]), (2, 2))
+        self.assertEqual((d["retries_taken"], d["max_retries"]), (0, 0))
         self.assertIn("connection: FakeConnectionError", str(error))
-        self.assertIn("retries 2/2", str(error))
+        self.assertIn("retries 0/0", str(error))
         self.assert_safe(error)
 
     def test_timeout_is_reported_as_a_timeout(self):
@@ -544,7 +544,7 @@ class DiagnosticsTests(unittest.TestCase):
 
     def test_http_status_error_is_unbilled_with_status_details(self):
         exc = FakeStatusError("Error code: 429 - rate limited", 429, request_id="req_abc123",
-                              error_type="rate_limit_error", retry_after="30", retries_taken=2)
+                              error_type="rate_limit_error", retry_after="30", retries_taken=0)
         error = self.fail_with(exc)
         d = error.diagnostics
         self.assertIs(error.billed, False)
@@ -577,7 +577,7 @@ class DiagnosticsTests(unittest.TestCase):
             raising_provider(KeyError("bug")).complete(request)
 
     def test_failures_reach_the_budget_with_the_right_treatment(self):
-        cases = ((FakeConnectionError("Connection error.", _FakeRequest(2)), "connection"),
+        cases = ((FakeConnectionError("Connection error.", _FakeRequest(0)), "connection"),
                  (FakeTimeoutError("timed out", _FakeRequest(0)), "timeout"),
                  (FakeStatusError("Error code: 500", 500), None))
         for exc, kind in cases:
@@ -593,7 +593,7 @@ class DiagnosticsTests(unittest.TestCase):
                     self.assertEqual(budget.reserved_usd, 0.0)
 
     def test_eval_report_separates_confirmed_reserved_and_remaining(self):
-        exc = chained(FakeConnectionError("Connection error.", _FakeRequest(2)), RuntimeError("x"))
+        exc = chained(FakeConnectionError("Connection error.", _FakeRequest(0)), RuntimeError("x"))
         folder, case = next((f, c) for f, c in run_eval.load_cases() if c["id"] == CASE["id"])
         budget = Budget(5.00)
         args = run_eval.argparse.Namespace(model=None, effort="high", record=False)
@@ -642,12 +642,11 @@ class RealSDKDiagnosticsTests(unittest.TestCase):
     def test_connect_error(self):
         def handler(request):
             raise _httpx2.ConnectError("[Errno 61] Connection refused", request=request)
-        with self.no_sleep():
-            error = self.complete(self.provider(handler))
+        error = self.complete(self.provider(handler))
         d = error.diagnostics
         self.assertEqual((d["kind"], d["error_type"]), ("connection", "APIConnectionError"))
         self.assertIn("ConnectError", d["cause_chain"])
-        self.assertEqual((d.get("retries_taken"), d["max_retries"]), (1, 1))
+        self.assertEqual((d.get("retries_taken"), d["max_retries"]), (0, 0))  # retries forced off
         self.assertIsNone(error.billed)
         self.assertNotIn("SECRETVALUE", str(error) + json.dumps(d))
 
@@ -675,6 +674,134 @@ class RealSDKDiagnosticsTests(unittest.TestCase):
         self.assertIs(error.billed, False)
         self.assertEqual((d["kind"], d["status_code"], d["request_id"], d["api_error_type"]),
                          ("http_status", 529, "req_test529", "overloaded_error"))
+
+
+@unittest.skipIf(_anthropic is None, "anthropic SDK not installed")
+class RealSDKRetryAndHeaderTests(unittest.TestCase):
+    """With the installed SDK over an offline mock transport: one complete() is
+    exactly one HTTP request, whatever the client's own retry setting, and it
+    asks for gzip only."""
+
+    def run_once(self, handler, client_retries=2):
+        seen = []
+
+        def counting(request):
+            seen.append(request.headers.get("accept-encoding"))
+            return handler(request)
+
+        http = _httpx2.Client(transport=_httpx2.MockTransport(counting))
+        client = _anthropic.Anthropic(api_key="sk-ant-api03-FAKE", base_url="https://api.anthropic.invalid",
+                                      http_client=http, max_retries=client_retries)
+        provider = AnthropicProvider(client=client)
+        budget = Budget(5.00)
+        with unittest.mock.patch.object(_anthropic.Anthropic, "_sleep_for_retry", lambda *a, **k: None), \
+                self.assertRaises(ProviderError) as ctx:
+            evaluate_fit.run(provider, CASE["profile"], POSTING, budget=budget)
+        return seen, ctx.exception, budget
+
+    def test_connection_error_is_sent_once(self):
+        def handler(request):
+            raise _httpx2.ConnectError("refused", request=request)
+        seen, error, budget = self.run_once(handler)
+        self.assertEqual(len(seen), 1)  # the SDK default would make 3
+        self.assertEqual(error.diagnostics["kind"], "connection")
+        self.assertEqual(budget.calls_authorised, 1)
+        self.assertGreater(budget.reserved_usd, 0.7)
+        self.assertNotIn("requests", budget.reservations[0].reason)  # one request, one hold
+
+    def test_timeout_is_sent_once(self):
+        def handler(request):
+            raise _httpx2.ReadTimeout("timed out", request=request)
+        seen, error, _ = self.run_once(handler)
+        self.assertEqual((len(seen), error.diagnostics["kind"]), (1, "timeout"))
+
+    def test_retryable_status_is_sent_once(self):
+        def handler(request):
+            return _httpx2.Response(529, json={"type": "error", "error": {"type": "overloaded_error", "message": "x"}})
+        seen, error, budget = self.run_once(handler)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(error.diagnostics["status_code"], 529)
+        self.assertEqual((budget.confirmed_usd, budget.reserved_usd), (0.0, 0.0))  # rejected: not billed
+
+    def test_request_asks_for_gzip_only(self):
+        def handler(request):
+            raise _httpx2.ConnectError("refused", request=request)
+        seen, _, _ = self.run_once(handler, client_retries=0)
+        self.assertEqual(seen, ["gzip"])  # httpx2's default would add "br"
+
+    def test_provider_built_client_has_retries_off(self):
+        with unittest.mock.patch.dict("os.environ", {"ANTHROPIC_API_KEY": "sk-ant-api03-FAKE"}):
+            self.assertEqual(AnthropicProvider().client.max_retries, 0)  # builds only; sends nothing
+
+
+class RetryPolicyTests(unittest.TestCase):
+    """Without the SDK: the provider's retry policy, headers and the budget's call count."""
+
+    def test_client_whose_retries_cannot_be_turned_off_is_refused(self):
+        client = SimpleNamespace(messages=None, beta=None, max_retries=2)
+        with self.assertRaisesRegex(ProviderError, "max_retries=2") as ctx:
+            AnthropicProvider(client=client)
+        self.assertIs(ctx.exception.billed, False)
+
+    def test_client_with_options_gets_retries_turned_off(self):
+        calls = []
+
+        class Client:
+            max_retries = 2
+            messages = beta = None
+
+            def with_options(self, **kw):
+                calls.append(kw)
+                return SimpleNamespace(messages=None, beta=None, max_retries=kw["max_retries"])
+        provider = AnthropicProvider(client=Client())
+        self.assertEqual(calls, [{"max_retries": 0}])
+        self.assertEqual(provider.client.max_retries, 0)
+
+    def test_every_request_carries_the_gzip_header(self):
+        for use_fallbacks in (True, False):
+            client, messages = fake_client(fake_response(FIXTURE))
+            AnthropicProvider(client=client, use_fallbacks=use_fallbacks).complete(
+                evaluate_fit.build_request(CASE["profile"], POSTING))
+            self.assertEqual(messages.calls[0]["extra_headers"], {"Accept-Encoding": "gzip"})
+
+    def test_calls_authorised_matches_requests_started(self):
+        exc = FakeConnectionError("Connection error.", _FakeRequest(0))
+        provider = raising_provider(exc)
+        budget = Budget(2.00)  # room for two worst-case holds (~$0.76 each), not three
+        args = run_eval.argparse.Namespace(model=None, effort="high", record=False)
+        cases = [(f, c) for f, c in run_eval.load_cases() if c["expect"]["outcome"] != "held"]
+        rows = [run_eval.run_case(f, c, provider, budget, args) for f, c in cases]
+        sent = provider.client.messages.calls
+        self.assertEqual(sent, 2)
+        self.assertEqual(budget.calls_authorised, sent)
+        self.assertEqual(len(budget.reservations), sent)
+        self.assertEqual(budget.confirmed_usd, 0.0)
+        refused = [r for r in rows if "budget" in r.get("reason", "")]
+        self.assertEqual(len(refused), len(cases) - 2)
+        self.assertLessEqual(budget.committed_usd, budget.limit_usd)
+        self.assertEqual(budget.summary()["calls_authorised"], 2)
+
+    def test_replay_authorises_no_api_calls(self):
+        out = io.StringIO()
+        with redirect_stdout(out):
+            run_eval.main(["--json"])
+        budget = json.loads(out.getvalue())["budget"]
+        self.assertEqual((budget["calls_authorised"], budget["confirmed_usd"], budget["reserved_usd"]), (0, 0.0, 0.0))
+
+    def test_refused_check_does_not_count_a_call(self):
+        request = evaluate_fit.build_request(CASE["profile"], POSTING)
+        budget = Budget(0.01)
+        with self.assertRaises(BudgetExceeded):
+            budget.check(request)
+        self.assertEqual(budget.calls_authorised, 0)
+
+    def test_reported_retries_are_each_held(self):
+        request = evaluate_fit.build_request(CASE["profile"], POSTING)
+        budget = Budget(5.00)
+        budget.charge_failure(ProviderError("x", billed=None, diagnostics={"kind": "connection", "retries_taken": 2}),
+                              request)
+        self.assertAlmostEqual(budget.reserved_usd, round(Budget.worst_case(request) * 3, 6))
+        self.assertIn("3 requests", budget.reservations[0].reason)
 
 
 class CaseSetTests(unittest.TestCase):
