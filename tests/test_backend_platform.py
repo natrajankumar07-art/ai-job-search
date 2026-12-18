@@ -4,7 +4,9 @@ Runs against a throwaway PostgreSQL (backend/db/ephemeral.py: a temporary cluste
 Unix socket, no network) with synthetic data only. The AI provider is a
 RecordedProvider or a fake client: no Anthropic API call is ever made.
 
-Skipped when psycopg2, starlette or the PostgreSQL server binaries are not installed.
+Skipped when psycopg2, starlette or the PostgreSQL server binaries are not installed,
+unless BACKEND_PLATFORM_TESTS_REQUIRED=1 (set in CI): then a missing dependency is an
+error, so a broken CI setup cannot pass by skipping every test.
 """
 
 from __future__ import annotations
@@ -12,6 +14,7 @@ from __future__ import annotations
 import copy
 import itertools
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -33,6 +36,10 @@ try:
     DEPS = ephemeral.available()
 except ImportError:
     DEPS = False
+
+if not DEPS and os.environ.get("BACKEND_PLATFORM_TESTS_REQUIRED") == "1":
+    raise RuntimeError("BACKEND_PLATFORM_TESTS_REQUIRED=1 but psycopg2, starlette or the PostgreSQL "
+                       "server binaries (initdb, pg_ctl) are missing")
 
 if DEPS:
     from backend.ai_core.provider import AnthropicProvider, RecordedProvider
