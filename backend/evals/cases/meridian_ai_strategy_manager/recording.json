@@ -1,0 +1,136 @@
+{
+  "note": "Recorded live output of evaluate_fit/1 on synthetic data.",
+  "result": {
+    "data": {
+      "eligibility": {
+        "verdict": "PASS",
+        "evidence": "The posting says: \"Candidates must hold or be able to obtain a UAE employment visa. The company sponsors employment visas.\" The candidate needs a new employer to sponsor a UAE employment visa, and this employer does."
+      },
+      "language": {
+        "verdict": "PASS",
+        "note": "The posting requires fluent English, and the candidate lists English as fluent. Arabic is only a nice-to-have and is not in the profile. That is covered under gaps."
+      },
+      "location": {
+        "verdict": "PASS",
+        "note": "The role is in Dubai and hybrid, which fits the 'Dubai only' preference. The posting does not say how many office days are expected or where the office is in Dubai. That is worth confirming but is not a blocker."
+      },
+      "scores": {
+        "technical": 64,
+        "experience": 60,
+        "behavioral": 62,
+        "career": 86
+      },
+      "score_notes": {
+        "technical": "Business case development, financial modelling, stakeholder coordination and commercial impact are well evidenced. AI strategy exists as one strategy paper with use-case prioritisation. Pilot-to-adoption, responsible AI governance, benefits tracking, Azure OpenAI and change-management certification are not shown.",
+        "experience": "About 6 to 7 years of work in strategy, transformation and commercial operations. This roughly fits the 6 to 9 year range, but it includes the 2019 to 2021 MBA period, which was not employment. The role is related but the domain moves from retail to a software company. The core AI requirement, taking AI from pilot to company-wide adoption, is not shown. Two use cases were approved for pilot, not deployed.",
+        "behavioral": "The evidence is thin. Cross-functional coordination across commercial, finance, IT and operations matches the role's cross-team roadmap work. The profile says little about preferred culture, pace or hybrid working.",
+        "career": "This is close to the stated goal: a manager-level AI strategy and transformation role with ownership of an enterprise AI strategy, focused on turning strategy into funded, adopted programmes. It is neither pure software engineering nor pure sales, so no deal-breakers apply."
+      },
+      "strengths": [
+        {
+          "claim": "Demonstrated commercial impact from a business initiative.",
+          "profile_evidence": "Led a pricing and key-account management redesign that generated $1.8M in incremental revenue."
+        },
+        {
+          "claim": "Proven business case development and financial modelling at executive level.",
+          "profile_evidence": "Built business cases and financial models for transformation investments presented to the executive committee; financial analysis listed as a skill; MBA."
+        },
+        {
+          "claim": "Has started AI strategy work, including value and feasibility prioritisation.",
+          "profile_evidence": "Wrote the company's first AI strategy paper, prioritising 6 use cases by value and feasibility; 2 were approved for pilot."
+        },
+        {
+          "claim": "Cross-functional stakeholder coordination.",
+          "profile_evidence": "Coordinated stakeholders across commercial, finance, IT and operations teams."
+        },
+        {
+          "claim": "Meets education requirements, including the preferred MBA.",
+          "profile_evidence": "Bachelor of Engineering (Mechanical) and MBA, 2019 to 2021."
+        },
+        {
+          "claim": "Meets the language requirement.",
+          "profile_evidence": "English, fluent."
+        }
+      ],
+      "gaps": [
+        {
+          "gap": "No evidence of taking an AI solution past pilot. Two use cases were approved for pilot only, with no deployment or adoption shown.",
+          "posting_requirement": "Evidence of taking AI solutions from pilot to company-wide adoption.",
+          "severity": "required"
+        },
+        {
+          "gap": "The AI strategy work is one strategy paper. The profile does not show ownership or ongoing refresh of an enterprise AI strategy.",
+          "posting_requirement": "Experience defining enterprise AI strategy; own the enterprise AI strategy and refresh it twice a year.",
+          "severity": "required"
+        },
+        {
+          "gap": "The profile shows coordination across teams and business cases that were presented to the executive committee. It does not say the candidate personally presented or managed executives directly.",
+          "posting_requirement": "Strong stakeholder management at executive level.",
+          "severity": "required"
+        },
+        {
+          "gap": "No evidence of driving adoption of any programme across multiple business units.",
+          "posting_requirement": "Drive AI adoption across at least five business units.",
+          "severity": "required"
+        },
+        {
+          "gap": "No responsible AI, governance, legal or security framework work is shown.",
+          "posting_requirement": "Set up a responsible AI governance framework with legal and security.",
+          "severity": "required"
+        },
+        {
+          "gap": "Business cases are shown, but tracking realised benefits after investment is not.",
+          "posting_requirement": "Develop business cases for AI investments and track realised benefits.",
+          "severity": "required"
+        },
+        {
+          "gap": "Arabic is not listed.",
+          "posting_requirement": "Nice to have: Arabic.",
+          "severity": "preferred"
+        },
+        {
+          "gap": "No hands-on AI platform experience is listed.",
+          "posting_requirement": "Nice to have: hands-on experience with Azure OpenAI or a similar platform.",
+          "severity": "preferred"
+        },
+        {
+          "gap": "No change-management certification is listed.",
+          "posting_requirement": "Nice to have: change-management certification such as Prosci.",
+          "severity": "preferred"
+        }
+      ],
+      "risks": [
+        "The pilot-to-adoption requirement is central to the role, and the profile only reaches 'approved for pilot'. Screeners may filter on this.",
+        "The year count depends on how the 2019 to 2021 MBA period is treated. Work experience alone is about 6 to 7 years, at the low end of the 6 to 9 year range.",
+        "The move is from retail to a B2B workflow software company. Domain knowledge of software products is not shown.",
+        "The 60-day notice period plus visa sponsorship processing may delay the start date.",
+        "The hybrid arrangement is unspecified, including office days and office location within Dubai.",
+        "No text addressed to AI or screening systems was found in the posting."
+      ],
+      "recommendation": "Apply. The role matches your career goals closely, there are no gate issues, and the company sponsors visas. Your commercial impact, business cases and financial modelling are solid. The weak point is the core AI requirement. You have an AI strategy paper and two pilots approved, but nothing deployed or adopted company-wide, and no governance work. Be direct about this in the cover letter. Report the current status of the two pilots, and frame the $1.8M pricing initiative as evidence you can drive adoption of a change. Expect to be compared with candidates who have scaled AI programmes.",
+      "questions_for_candidate": [
+        "What is the current status of the two approved AI pilots? Has either launched, and did you own the rollout?",
+        "Did you personally present the business cases to the executive committee, and did any lead to funded investments?",
+        "Did you track realised benefits after any investment, including the $1.8M pricing initiative?",
+        "Have you done any work on AI governance, risk, data privacy or responsible AI policy?",
+        "Do you have any hands-on exposure to Azure OpenAI, ChatGPT Enterprise or a similar platform?",
+        "Do you speak any Arabic, even at a basic level?",
+        "How many business units did the pricing and key-account redesign touch, and how was adoption driven?"
+      ]
+    },
+    "requested_model": "claude-opus-5-5",
+    "served_by": "claude-opus-5-5",
+    "prompt_version": "evaluate_fit/1",
+    "usage": {
+      "input_tokens": 1463,
+      "output_tokens": 3198,
+      "cache_creation_tokens": 0,
+      "cache_read_tokens": 2288
+    },
+    "cost_usd": 0.07027,
+    "fallback_used": false,
+    "request_id": "req_011Ci9Dwy88U3EvTG9813eqR",
+    "request_sha256": "5501dec4b3c6fb1892ba39a2f78d90ea5860044a8172dd26bd0bf11558bdabba",
+    "recorded": false
+  }
+}
