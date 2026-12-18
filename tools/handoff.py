@@ -5,6 +5,7 @@ Run: python3 tools/handoff.py check <package_id> --version N --out <dir>
      python3 tools/handoff.py attest-open <package_id> --version N --out <dir>   (terminal only)
      python3 tools/handoff.py record-submitted <package_id> --version N [--reference REF]
      python3 tools/handoff.py record-failed <package_id> --version N --reason TEXT
+     python3 tools/handoff.py submission-status --company NAME --role ROLE      (read-only)
 
 Nothing here submits an application. `check` confirms, immediately before the
 user submits by hand, that:
@@ -27,6 +28,12 @@ rendered by JavaScript) is "cannot be verified", not "open".
 `attest-open` is the user's own fallback for an unverifiable or unreachable
 page only (never closed or changed): run in their terminal after viewing the
 posting themselves; it records a user-attested verification.
+
+`submission-status` is the read-only lookup /outcome runs before it moves a
+tracker row off `drafted`: it reports whether the approval store holds a
+package for that company and role and whether a submission was recorded, so
+"approved" or "prepared" is never silently recorded as "applied". It opens the
+database read-only and never creates it.
 
 Standard library only. Exit 0 on success, 1 with a JSON error on stderr.
 """
@@ -367,6 +374,44 @@ def record_failed(conn, package_id: str, version: int, reason: str, now=None) ->
     return {"package_id": package_id, "version": version, "status": "approved", "submission": "failed", "reason": reason}
 
 
+def submission_status(db: Path, company: str, role: str) -> dict:
+    """Read-only: the vacancy's latest package and any recorded submission.
+
+    state is "no_package" (no database, or no package for this company and
+    role: the application was made outside the approval workflow),
+    "submitted" (a submission is recorded through /handoff), or
+    "not_submitted" (a package exists but nothing records a submission).
+    """
+    key = (_fold(company or ""), _fold(role or ""))
+    if not key[0] or not key[1]:
+        raise HandoffError("--company and --role are required")
+    db = Path(db)
+    if not db.exists():
+        return {"state": "no_package", "company": company, "role": role}
+    conn = store.sqlite3.connect(f"file:{db.resolve().as_posix()}?mode=ro", uri=True)
+    conn.row_factory = store.sqlite3.Row
+    try:
+        rows = [r for r in conn.execute("SELECT * FROM packages ORDER BY created_at, version")
+                if (_fold(r["company"]), _fold(r["role"])) == key]
+        if not rows:
+            return {"state": "no_package", "company": company, "role": role}
+        latest = rows[-1]
+        sub = conn.execute(
+            "SELECT * FROM submissions WHERE vacancy_key IN (%s) AND status='submitted' ORDER BY id DESC LIMIT 1"
+            % ",".join("?" * len({r["vacancy_key"] for r in rows})),
+            tuple({r["vacancy_key"] for r in rows})).fetchone()
+    finally:
+        conn.close()
+    out = {"company": latest["company"], "role": latest["role"], "package_id": latest["package_id"],
+           "version": latest["version"], "package_status": latest["status"]}
+    if sub is not None:
+        out.update(state="submitted", package_id=sub["package_id"], version=sub["version"],
+                   submitted_at=sub["at"], reference=sub["reference"])
+    else:
+        out["state"] = "not_submitted"
+    return out
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("--db", default=None, help=argparse.SUPPRESS)
@@ -382,7 +427,18 @@ def main(argv: list[str] | None = None) -> int:
             p.add_argument("--reference", default="")
         if name == "record-failed":
             p.add_argument("--reason", required=True)
+    status = sub.add_parser("submission-status")
+    status.add_argument("--company", required=True)
+    status.add_argument("--role", required=True)
     args = parser.parse_args(argv)
+    if args.command == "submission-status":
+        try:
+            out = submission_status(Path(args.db) if args.db else store.DEFAULT_DB, args.company, args.role)
+        except (HandoffError, store.sqlite3.Error) as exc:
+            sys.stderr.write(json.dumps({"error": str(exc), "code": "HANDOFF_ERROR"}, ensure_ascii=True) + "\n")
+            return 1
+        print(json.dumps(out, ensure_ascii=True, indent=2))
+        return 0
     tracker = Path(args.tracker) if args.tracker else TRACKER
     conn = store.connect(Path(args.db) if args.db else None)
     try:

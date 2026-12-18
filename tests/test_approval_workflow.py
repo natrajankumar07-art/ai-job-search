@@ -737,6 +737,78 @@ class HandoffFetchParsingTests(unittest.TestCase):
         self.assertEqual(self.run_with(2, "")["outcome"], "unreachable")
 
 
+class SubmissionStatusTests(HandoffTests):
+    """/outcome's gate: approved or prepared is never read as submitted."""
+
+    def status(self, company="Acme Corp", role="AI Strategy Manager"):
+        return handoff.submission_status(self.db, company, role)
+
+    def test_missing_database_is_no_package_and_is_not_created(self):
+        missing = self.tmp / "nowhere" / "approvals.db"
+        out = handoff.submission_status(missing, "Acme Corp", "AI Strategy Manager")
+        self.assertEqual(out["state"], "no_package")
+        self.assertFalse(missing.exists())
+        self.assertFalse(missing.parent.exists())
+
+    def test_other_vacancy_is_no_package(self):
+        self.registered()
+        self.assertEqual(self.status("Other Co", "AI Strategy Manager")["state"], "no_package")
+        self.assertEqual(self.status("Acme Corp", "Data Engineer")["state"], "no_package")
+
+    def test_prepared_and_approved_are_not_submitted(self):
+        built = self.registered()
+        out = self.status("ACME corp", "ai strategy  manager")
+        self.assertEqual((out["state"], out["package_status"], out["package_id"]),
+                         ("not_submitted", "prepared", built["package_id"]))
+        built = self.approved()
+        out = self.status()
+        self.assertEqual((out["state"], out["package_status"], out["version"]),
+                         ("not_submitted", "approved", built["version"]))
+        self.check(built)
+        self.assertEqual(self.status()["package_status"], "handed_off")
+        self.assertEqual(self.status()["state"], "not_submitted")
+
+    def test_recorded_submission_is_submitted(self):
+        built = self.approved()
+        self.check(built)
+        handoff.record_submitted(self.conn, built["package_id"], built["version"], "REF-9")
+        out = self.status()
+        self.assertEqual((out["state"], out["reference"], out["package_status"]), ("submitted", "REF-9", "submitted"))
+        self.assertTrue(out["submitted_at"])
+
+    def test_failed_submission_is_not_submitted(self):
+        built = self.approved()
+        self.check(built)
+        handoff.record_failed(self.conn, built["package_id"], built["version"], "portal error")
+        self.assertEqual(self.status()["state"], "not_submitted")
+
+    def test_lookup_is_read_only(self):
+        self.registered()
+        before = self.conn.execute("SELECT max(seq) FROM audit").fetchone()[0]
+        mtime = self.db.stat().st_mtime_ns
+        self.status()
+        self.assertEqual(self.conn.execute("SELECT max(seq) FROM audit").fetchone()[0], before)
+        self.assertEqual(self.db.stat().st_mtime_ns, mtime)
+
+    def test_blank_company_or_role_refused(self):
+        with self.assertRaisesRegex(handoff.HandoffError, "required"):
+            self.status(" ", "AI Strategy Manager")
+
+    def test_cli(self):
+        self.registered()
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = handoff.main(["--db", str(self.db), "submission-status", "--company", "Acme Corp",
+                               "--role", "AI Strategy Manager"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(buf.getvalue())["state"], "not_submitted")
+        err = io.StringIO()
+        with redirect_stderr(err):
+            rc = handoff.main(["--db", str(self.db), "submission-status", "--company", "", "--role", "x"])
+        self.assertEqual(rc, 1)
+        self.assertIn("HANDOFF_ERROR", err.getvalue())
+
+
 class WorkflowBoundaryTests(unittest.TestCase):
     """Refinement 6: existing workflows and portal policy are preserved."""
 
@@ -766,6 +838,14 @@ class WorkflowBoundaryTests(unittest.TestCase):
         for name in ("apply", "rank", "outcome", "gmail-sync"):
             text = (REPO / ".claude" / "commands" / f"{name}.md").read_text(encoding="utf-8")
             self.assertNotIn("approval_store", text, name)
+
+    def test_outcome_gates_drafted_rows_on_recorded_submission(self):
+        text = (REPO / ".claude" / "commands" / "outcome.md").read_text(encoding="utf-8")
+        self.assertIn("python3 tools/handoff.py submission-status", text)
+        self.assertIn("Approved is not submitted", text)
+        self.assertIn("is not the answer", text)
+        self.assertIn("leave the row `drafted`", text)
+        self.assertNotIn("record-submitted <", text)
 
     def test_approvals_state_is_gitignored(self):
         proc = subprocess.run(["git", "check-ignore", "-q", "approvals/approvals.db"], cwd=REPO)

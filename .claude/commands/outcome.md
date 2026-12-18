@@ -196,6 +196,22 @@ Update rules: tick stage checkboxes as they are reached (add the date in parenth
 
 Update the matched row's `status` column using the canonical spellings from **Tracker status vocabulary** above (e.g. `drafted` → `applied` → `interview` → `offer` → `hired` / `rejected` / `no_response` / `offer_declined` / `withdrawn`) and append a short dated note to the `notes` column, **containing no commas, double quotes or line breaks**. No writer here emits a quoted tracker field, so a comma in the note shifts `cv_file`, `cover_letter_file` and `source` a column left for `csv.DictReader` (`tools/rank_state.py`) as much as for a naive split, and a line break ends the row - `rejected, no feedback given` is exactly the sentence that corrupts it; write `rejected - no feedback given`. `/gmail-sync` Step 7a applies the same rule to the email subjects it appends. Never restructure the CSV, reorder rows, or touch other rows. The rewrite touches only the `status` and `notes` columns: preserve every other field of the row, parsed or not, so a value the row carries - the `deadline` written by `/apply` Step 6b, or any column added in the future - is never blanked by a status update.
 
+**Submission gate (before a row leaves `drafted`):** approved is not submitted. Before writing any status other than `drafted` or `withdrawn` onto a row whose current status is `drafted`, run:
+
+> **Windows:** run these tools as `python`, not `python3`.
+
+```bash
+python3 tools/handoff.py submission-status --company "<company>" --role "<role>"
+```
+
+It only reads the approval store, and its `state` decides what happens:
+
+- `submitted`: a submission is recorded through `/handoff`. Proceed, and use the date of its `submitted_at` as the submission date below.
+- `no_package`: no application package exists for this vacancy, so it was made outside the approval workflow. Proceed on the user's own report, as before, and add `no package on record` to the note.
+- `not_submitted`: a package exists (`package_status` says how far it got) but nothing records a submission. **Stop and change nothing yet.** Tell the user the package status and that the record shows no submission, then ask this one question in its own turn: "The approval record shows package `<package_id>` v`<version>` as `<package_status>`, with no submission recorded. Did you submit this application yourself, outside the approval workflow? (yes/no)". Write only after the user answers **yes** to that question; a story in the original request ("I submitted it on ...") is not the answer, because it was given before the user saw the record. On yes, append `submitted outside approval workflow - package <package_status> (user confirmed)` to the note. On no, or when nobody can answer (an unattended run), leave the row `drafted`: if the user meant to submit, the path is `/approve`, then `/handoff`, then `/outcome`.
+
+An exit code of 1 from the command means the check did not run: report its error and leave the row unchanged. Never record a submission in the approval store from this command; `/handoff record-submitted` owns that.
+
 **Moving a row off `drafted`:** rows written by `/apply` Step 6b carry the date the documents were drafted, not the date they were sent. Whenever this step advances such a row to any other status - `applied`, or straight to `interview` or `rejected` when the user reports an outcome for something they submitted without recording it - overwrite its `date` column with the actual submission date. The `date` column is read as "applied on" by `/notion-sync` and drives `/html-report`'s applications-over-time chart and this command's own days-quiet count, so leaving the draft date in place would misreport the application.
 
 ---
@@ -243,3 +259,4 @@ If the recorded status is `hired`, congratulate the user warmly first - this is 
 7. **Follow-ups: no new claims.** Every substantive statement in a follow-up or thank-you note comes from the archived submitted materials. Rule 3 applies with no exceptions.
 8. **Maximum two follow-ups per application.** After the second silent follow-up, the honest move is recording the resolution, not persistence.
 9. **Stale sweep: user confirms before writing.** The stale sweep branch never marks applications as no_response automatically. It always presents the qualifying candidate list and waits for explicit user confirmation (all, select, or skip).
+10. **Approved is not submitted.** A `drafted` row moves to `applied` or later only through the Submission gate in Step 4.
