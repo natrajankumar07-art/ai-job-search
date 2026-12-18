@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -41,18 +42,120 @@ class Usage:
 class ProviderError(Exception):
     """The call did not produce a usable result.
 
-    billed: True when the API billed the call, False when it did not (for
-    example a rejected request or a connection failure), None when unknown.
-    usage and cost_usd are set when the response reported them.
+    billed: True when the API billed the call, False when it did not (a
+    request the API rejected with an error status, or one never sent), None
+    when unknown (a connection failure or timeout: the request may have
+    reached the API). usage and cost_usd are set when the response reported
+    them. diagnostics holds redacted, CLI-safe details of an API failure (see
+    api_error_diagnostics); it never holds credentials or request content.
     """
 
     def __init__(self, message: str, *, billed: bool | None = None, usage: Usage | None = None,
-                 cost_usd: float | None = None, model: str | None = None):
+                 cost_usd: float | None = None, model: str | None = None, diagnostics: dict | None = None):
         super().__init__(message)
         self.billed = billed
         self.usage = usage
         self.cost_usd = cost_usd
         self.model = model
+        self.diagnostics = diagnostics or {}
+
+
+# Credential shapes removed from any text shown to the user: Anthropic keys and
+# tokens, bearer values, and key=value / header-style secrets.
+_SECRET_PATTERNS = (
+    re.compile(r"sk-ant-[A-Za-z0-9_\-]+"),
+    re.compile(r"(?i)\bbearer\s+[A-Za-z0-9._~+/=\-]+"),
+    re.compile(r"(?i)\b(x-api-key|api[_-]?key|authorization|auth[_-]?token|access[_-]?token|refresh[_-]?token)"
+               r"(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;]+)"),
+    re.compile(r"(?i)(https?://)[^/\s:@]+:[^/\s@]+@"),  # user:password@ in a URL (e.g. a proxy)
+)
+_MAX_DETAIL = 300
+
+
+def redact(text: object) -> str:
+    """Strip credential-shaped substrings and cap the length."""
+    out = str(text)
+    out = _SECRET_PATTERNS[0].sub("sk-ant-[REDACTED]", out)
+    out = _SECRET_PATTERNS[1].sub("Bearer [REDACTED]", out)
+    out = _SECRET_PATTERNS[2].sub(lambda m: f"{m.group(1)}{m.group(2)}[REDACTED]", out)
+    out = _SECRET_PATTERNS[3].sub(r"\1[REDACTED]@", out)
+    return out if len(out) <= _MAX_DETAIL else out[:_MAX_DETAIL] + "..."
+
+
+def _cause_chain(exc: BaseException, limit: int = 6) -> list[BaseException]:
+    chain, seen, current = [], set(), exc.__cause__ or exc.__context__
+    while current is not None and id(current) not in seen and len(chain) < limit:
+        seen.add(id(current))
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    return chain
+
+
+def _retries_taken(exc: BaseException) -> int | None:
+    for holder in (getattr(getattr(exc, "response", None), "request", None), getattr(exc, "request", None)):
+        extensions = getattr(holder, "extensions", None)
+        if isinstance(extensions, dict) and isinstance(extensions.get("retries_taken"), int):
+            return extensions["retries_taken"]
+    return None
+
+
+def api_error_diagnostics(exc: BaseException, *, timeout_cls=None, connection_cls=None, status_cls=None,
+                          max_retries: int | None = None) -> dict:
+    """CLI-safe facts about an SDK failure: what kind it was, the SDK type, the
+    underlying cause chain (type names, plus the OS error code and text for
+    socket and TLS errors), retries, and for an HTTP status error the status,
+    request id and API error type. Never the request, its headers or body."""
+    if timeout_cls is not None and isinstance(exc, timeout_cls):
+        kind = "timeout"
+    elif connection_cls is not None and isinstance(exc, connection_cls):
+        kind = "connection"
+    elif status_cls is not None and isinstance(exc, status_cls):
+        kind = "http_status"
+    else:
+        kind = "other"
+    diag: dict = {"kind": kind, "error_type": type(exc).__name__,
+                  "message": redact(getattr(exc, "message", None) or exc)}
+    causes = _cause_chain(exc)
+    if causes:
+        diag["cause_chain"] = [type(c).__name__ for c in causes]
+        for c in causes:  # only OS-level errors carry text that is safe and useful to show
+            if isinstance(c, OSError) and (c.errno is not None or c.strerror):
+                diag["os_error"] = redact(f"errno {c.errno}: {c.strerror}" if c.strerror else f"errno {c.errno}")
+                break
+    retries = _retries_taken(exc)
+    if retries is not None:
+        diag["retries_taken"] = retries
+    if max_retries is not None:
+        diag["max_retries"] = max_retries
+    if kind == "http_status":
+        diag["status_code"] = getattr(exc, "status_code", None)
+        for attr, key in (("request_id", "request_id"), ("type", "api_error_type")):
+            if getattr(exc, attr, None):
+                diag[key] = redact(getattr(exc, attr))
+        headers = getattr(getattr(exc, "response", None), "headers", None)
+        if headers is not None and headers.get("retry-after"):
+            diag["retry_after"] = redact(headers.get("retry-after"))
+    return diag
+
+
+def describe_diagnostics(diag: dict) -> str:
+    """One line for a CLI: kind, type, cause and retries."""
+    if not diag:
+        return ""
+    parts = [f"{diag.get('kind')}: {diag.get('error_type')}"]
+    if diag.get("status_code") is not None:
+        parts.append(f"HTTP {diag['status_code']}" + (f" {diag['api_error_type']}" if diag.get("api_error_type") else ""))
+    if diag.get("cause_chain"):
+        parts.append("cause " + " <- ".join(diag["cause_chain"]))
+    if diag.get("os_error"):
+        parts.append(diag["os_error"])
+    if "retries_taken" in diag:
+        parts.append(f"retries {diag['retries_taken']}" + (f"/{diag['max_retries']}" if "max_retries" in diag else ""))
+    if diag.get("request_id"):
+        parts.append(f"request id {diag['request_id']}")
+    if diag.get("retry_after"):
+        parts.append(f"retry after {diag['retry_after']}s")
+    return "; ".join(parts)
 
 
 class ModelRefused(ProviderError):
@@ -120,15 +223,82 @@ def possible_models(provider, request: ModelRequest) -> tuple[str, ...]:
     return tuple(hook(request)) if hook else (request.model,)
 
 
+@dataclass
+class Reservation:
+    """Money held against the budget for a call whose cost is not confirmed."""
+    id: int
+    amount_usd: float
+    reason: str
+    reconciled_usd: float | None = None  # set by Budget.reconcile
+
+    @property
+    def open(self) -> bool:
+        return self.reconciled_usd is None
+
+
 class Budget:
-    """A spending limit in USD, checked before each call and charged after it,
-    including after a call that failed but was billed."""
+    """A spending limit in USD, checked before each call and charged after it.
+
+    Three figures are kept apart:
+    - confirmed_usd: cost the API reported for calls it billed;
+    - reserved_usd: worst-case holds for calls whose billing is unknown (a
+      connection failure or timeout, or a billed call with no known cost);
+    - remaining_usd: the limit minus both. A call is refused when its worst
+      case exceeds remaining_usd, so an unknown outcome still blocks spending.
+
+    A reservation is released only by reconcile(), with the amount the user
+    confirmed from the Anthropic Console; nothing releases one silently.
+    spent_usd is kept as an alias of confirmed_usd for older callers.
+    """
 
     def __init__(self, limit_usd: float):
         if limit_usd <= 0:
             raise ValueError("limit_usd must be positive")
         self.limit_usd = float(limit_usd)
-        self.spent_usd = 0.0
+        self.confirmed_usd = 0.0
+        self.reservations: list[Reservation] = []
+
+    @property
+    def spent_usd(self) -> float:
+        return self.confirmed_usd
+
+    @property
+    def reserved_usd(self) -> float:
+        return round(sum(r.amount_usd for r in self.reservations if r.open), 6)
+
+    @property
+    def committed_usd(self) -> float:
+        return round(self.confirmed_usd + self.reserved_usd, 6)
+
+    @property
+    def remaining_usd(self) -> float:
+        return round(max(self.limit_usd - self.committed_usd, 0.0), 6)
+
+    def reserve(self, amount_usd: float, reason: str) -> Reservation:
+        reservation = Reservation(id=len(self.reservations) + 1, amount_usd=round(float(amount_usd), 6),
+                                  reason=redact(reason))
+        self.reservations.append(reservation)
+        return reservation
+
+    def reconcile(self, reservation_id: int, actual_usd: float) -> None:
+        """Replace a hold with the confirmed cost (0 when the Console shows the
+        call was not billed). Explicit only: a reservation is never dropped
+        by any other path."""
+        if actual_usd < 0:
+            raise ValueError("actual_usd cannot be negative")
+        reservation = next((r for r in self.reservations if r.id == reservation_id), None)
+        if reservation is None:
+            raise KeyError(f"no reservation {reservation_id}")
+        if not reservation.open:
+            raise ValueError(f"reservation {reservation_id} is already reconciled")
+        reservation.reconciled_usd = float(actual_usd)
+        self.confirmed_usd += float(actual_usd)
+
+    def summary(self) -> dict:
+        return {"limit_usd": self.limit_usd, "confirmed_usd": round(self.confirmed_usd, 6),
+                "reserved_usd": self.reserved_usd, "remaining_usd": self.remaining_usd,
+                "open_reservations": [{"id": r.id, "amount_usd": r.amount_usd, "reason": r.reason}
+                                      for r in self.reservations if r.open]}
 
     @staticmethod
     def worst_case(request: ModelRequest, models: tuple[str, ...] | None = None) -> float | None:
@@ -148,32 +318,40 @@ class Budget:
             raise BudgetExceeded(
                 f"no price for one of {', '.join(models or (request.model,))}; refusing to spend against an "
                 "unknown cost", billed=False)
-        if self.spent_usd + estimate > self.limit_usd:
+        if self.committed_usd + estimate > self.limit_usd:
+            held = f" and ${self.reserved_usd:.4f} reserved for calls of unknown cost" if self.reserved_usd else ""
             raise BudgetExceeded(
-                f"worst-case cost ${estimate:.4f} plus ${self.spent_usd:.4f} spent exceeds the "
+                f"worst-case cost ${estimate:.4f} plus ${self.confirmed_usd:.4f} confirmed{held} exceeds the "
                 f"${self.limit_usd:.2f} budget", billed=False)
 
-    def _add(self, cost: float | None, fallback_estimate: float | None) -> None:
+    def _add(self, cost: float | None, fallback_estimate: float | None, reason: str) -> None:
         if cost is not None:
-            self.spent_usd += cost
+            self.confirmed_usd += cost
         elif fallback_estimate is not None:
-            self.spent_usd += fallback_estimate
+            self.reserve(fallback_estimate, reason)
         else:
-            # Nothing to go on: treat the budget as spent rather than charge nothing.
-            self.spent_usd = max(self.spent_usd, self.limit_usd)
+            # Nothing to go on: hold everything still available rather than nothing.
+            self.reserve(max(self.limit_usd - self.committed_usd, 0.0), reason + " (no estimate: rest of budget held)")
 
     def charge(self, result: ModelResult, request: ModelRequest | None = None) -> None:
         if result.recorded:
             return
-        self._add(result.cost_usd, self.worst_case(request) if request else None)
+        self._add(result.cost_usd, self.worst_case(request) if request else None,
+                  f"billed call with no known cost (model {result.served_by})")
 
     def charge_failure(self, error: ProviderError, request: ModelRequest,
                        models: tuple[str, ...] | None = None) -> None:
         """Charge a call that raised. Not billed: nothing. Billed with a known
-        cost: that cost. Billed or unknown without a cost: the worst case."""
+        cost: confirmed at that cost. Billing unknown, or billed with no known
+        cost: the worst case is reserved, not counted as spent."""
         if error.billed is False:
             return
-        self._add(error.cost_usd, self.worst_case(request, models))
+        if error.billed and error.cost_usd is not None:
+            self._add(error.cost_usd, None, "")
+            return
+        kind = error.diagnostics.get("kind") or type(error).__name__
+        state = "billed, cost unknown" if error.billed else "billing unknown"
+        self._add(None, self.worst_case(request, models), f"{kind} failure, {state}")
 
 
 def parse_json_text(text: str) -> dict:
@@ -221,6 +399,8 @@ class AnthropicProvider:
         self.use_fallbacks = use_fallbacks
         self._api_error = anthropic.APIError if anthropic is not None else None
         self._status_error = getattr(anthropic, "APIStatusError", None) if anthropic is not None else None
+        self._connection_error = getattr(anthropic, "APIConnectionError", None) if anthropic is not None else None
+        self._timeout_error = getattr(anthropic, "APITimeoutError", None) if anthropic is not None else None
 
     def possible_models(self, request: ModelRequest) -> tuple[str, ...]:
         if not self.use_fallbacks:
@@ -259,7 +439,12 @@ class AnthropicProvider:
                 # The API does not bill a request it rejected with an error status
                 # (4xx/5xx); a connection or timeout failure may or may not have run.
                 billed = False if self._status_error and isinstance(exc, self._status_error) else None
-                raise ProviderError(f"API error: {type(exc).__name__}: {exc}", billed=billed) from exc
+                max_retries = getattr(self.client, "max_retries", None)
+                diag = api_error_diagnostics(
+                    exc, timeout_cls=self._timeout_error, connection_cls=self._connection_error,
+                    status_cls=self._status_error, max_retries=max_retries if isinstance(max_retries, int) else None)
+                raise ProviderError(f"API call failed ({describe_diagnostics(diag)}): {diag['message']}",
+                                    billed=billed, diagnostics=diag) from exc
             raise
 
         u = response.usage
