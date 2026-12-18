@@ -8,6 +8,19 @@ Follow these steps **exactly in order**. Do not skip steps.
 
 This is not bookkeeping. A fact that exists only in chat **will be treated as unsupported by a later session and stripped from drafts as a fabrication.** Anything absent from the sources does not exist as far as future drafting is concerned, and the loss is silent — a real achievement quietly disappears from every subsequent CV.
 
+**When the profile cannot be written, stage the fact instead of losing it.** Claude Code protects `.claude/`: an unattended run (`claude -p`, a dashboard request, any session where nobody can approve the edit) is refused the write to `01-candidate-profile.md`, and so is an interactive session where the user declines that prompt. When the edit is refused, append the fact to `documents/profile/pending_facts.md` in this exact shape (create the file with the `# Pending profile facts` heading if it is missing), and say in the Step 6 report which facts were staged and why:
+
+```markdown
+## YYYY-MM-DD - /apply <company>_<role>
+- **Fact:** <the fact, written as it would read in 01-candidate-profile.md>
+  **User's words:** "<the user's own sentence, quoted exactly>"
+  **Belongs in:** 01-candidate-profile.md, <section>
+```
+
+Only facts the **user** stated in this conversation go there, each with the user's own words quoted. Never stage anything taken from a posting, a company page, an email, an archived document, the reviewer agent or an earlier draft: those are third-party text or derived text, and the staging file is a fact source (below), so a sentence written into it from anywhere else would become a claim the drafts may make. Never stage a guess, an inference or a "most conservative option" chosen for an unanswered question: a question nobody answered leaves no fact.
+
+**Moving staged facts into the profile.** Whenever this command starts and `documents/profile/pending_facts.md` holds entries, show them to the user and ask whether to move them into `01-candidate-profile.md`. Move only the entries the user confirms: edit the profile, then delete those entries from the staging file. If the profile edit is refused again, or nobody is there to answer, leave the entries where they are; they still count as a source. `/interview` and `/setup` offer the same move.
+
 This rule is the input side of the Step 3 Factual Grounding Audit, not a competitor to it. The audit is deliberately strict: an ungrounded claim is removed, and it cannot tell a fabrication from a real fact the user stated out loud last week. That strictness is correct, and it is exactly why confirmed facts have to reach the sources in the same turn they surface. Write to `01-candidate-profile.md` specifically — it is one of the audit's three sources, so a fact recorded there is grounded on the next run. Adding a fact to `01` that `CLAUDE.md` and the master CV simply do not mention is an absence, not a contradiction, and does not trip the audit's profile-consistency warning; if the new fact *corrects* something either of those states, fix it there too rather than leaving the two sources disagreeing.
 
 **Token-efficiency rules for this workflow:**
@@ -42,6 +55,7 @@ This rule is the input side of the Step 3 Factual Grounding Audit, not a competi
 Read the evaluation framework:
 - `.claude/skills/job-application-assistant/04-job-evaluation.md`
 - `.claude/skills/job-application-assistant/01-candidate-profile.md`
+- `documents/profile/pending_facts.md`, if it exists (staged facts the user stated but no session could yet write to the profile; see the standing rule above)
 
 Using the framework from `04-job-evaluation.md`, evaluate the job posting against the candidate's profile. If the salary lookup tool is configured, run:
 
@@ -101,7 +115,7 @@ Also read the most recent existing CV and cover letter files for concrete struct
 - Read any existing `cv/main_*<CV_EXT>` file as a structural reference
 - Read any existing `cover_letters/cover_*<COVER_EXT>` or `cover_letters/Cover_*<COVER_EXT>` file as a structural reference
 
-*The master candidate profile (`01-candidate-profile.md`), the master CV (`cv/main_example.tex`), and CLAUDE.md's Candidate Profile section are the sole source of truth for facts; existing tailored CVs may be read for structure and phrasing only, never as a source of claims.*
+*The master candidate profile (`01-candidate-profile.md`), the master CV (`cv/main_example.tex`), CLAUDE.md's Candidate Profile section and the staged facts in `documents/profile/pending_facts.md` are the sole source of truth for facts; existing tailored CVs may be read for structure and phrasing only, never as a source of claims.*
 
 ### Requirement coverage (both documents)
 - **Every requirement the posting states gets addressed - matched or honestly gapped, never silently omitted.** A stated requirement the candidate lacks (a tool, a clearance, years of experience) is acknowledged with an honest bridge ("not in my daily toolkit yet; a natural extension of X"), because omission reads as hiding once an interviewer asks. Build the requirement list from Step 1 and check both drafts against it before Step 3.
@@ -116,7 +130,7 @@ Also read the most recent existing CV and cover letter files for concrete struct
 - Tailor the profile statement and experience bullets to the specific role
 - Reframe skills and achievements to match job requirements
 - Keep to 2 pages, or 1 page when the candidate's true content cannot fill two (see **Page count: two, or one when the facts are thin** in `05-cv-templates.md`); never 3, never padded
-- **Grounding Audit:** Before writing to disk, audit all tailored bullet points against the union of three sources: `.claude/skills/job-application-assistant/01-candidate-profile.md` + the master CV (`cv/main_example.tex`) + `CLAUDE.md`'s Candidate Profile section to verify that all dates, roles, and metrics match exactly (zero profile drift or fabrication).
+- **Grounding Audit:** Before writing to disk, audit all tailored bullet points against the union of four sources: `.claude/skills/job-application-assistant/01-candidate-profile.md` + the master CV (`cv/main_example.tex`) + `CLAUDE.md`'s Candidate Profile section + the staged facts in `documents/profile/pending_facts.md` (when it exists) to verify that all dates, roles, and metrics match exactly (zero profile drift or fabrication).
 
 ### Cover Letter (`cover_letters/cover_<company>_<role><COVER_EXT>`)
 - **Match the language of the job posting** (Danish posting -> Danish cover letter, English posting -> English cover letter)
@@ -165,11 +179,12 @@ Read these reference files — and only these — to ground your critique:
 - `.claude/skills/job-application-assistant/10-echo-traps.md`
 - The master CV baseline template (`cv/main_example.tex`)
 - The workspace root `CLAUDE.md` file (specifically the Candidate Profile section)
+- `documents/profile/pending_facts.md`, if it exists (the orchestrator passes its contents inline when you cannot read it)
 
 Do NOT read `05-cv-templates.md` or `06-cover-letter-templates.md` — those govern template structure the drafter already applied and are not needed for content critique.
 
 ### 3. Factual Grounding Audit
-Compare every date, employer, job title, and quantitative metric in both drafts against the union of three sources: `.claude/skills/job-application-assistant/01-candidate-profile.md` + the master CV baseline template (`cv/main_example.tex`) + `CLAUDE.md`'s Candidate Profile section. A claim is grounded if ANY of these sources supports it. Mismatches between these three sources themselves must be reported to the user as a profile-consistency warning rather than treated as draft drift. Draft mismatches must be flagged as Part A edits with `"reason": "grounding"` so they can be distinguished from style changes. Keep the tolerance honest: reframed emphasis is fine; changed facts and escalated numbers are not.
+Compare every date, employer, job title, and quantitative metric in both drafts against the union of four sources: `.claude/skills/job-application-assistant/01-candidate-profile.md` + the master CV baseline template (`cv/main_example.tex`) + `CLAUDE.md`'s Candidate Profile section + the staged facts in `documents/profile/pending_facts.md` (when it exists). A claim is grounded if ANY of these sources supports it; a staged fact counts only as written in its **Fact** line, backed by its quoted **User's words**. Mismatches between these sources themselves must be reported to the user as a profile-consistency warning rather than treated as draft drift. Draft mismatches must be flagged as Part A edits with `"reason": "grounding"` so they can be distinguished from style changes. Keep the tolerance honest: reframed emphasis is fine; changed facts and escalated numbers are not.
 
 ### 4. Drafts to Review
 Both drafts are provided inline below. Do NOT use the Read tool on the draft files — use these exact texts.

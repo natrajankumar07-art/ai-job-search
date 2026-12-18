@@ -15,6 +15,7 @@ documents/
 ├── projects/                    # Independent project summaries, case studies, or portfolio docs
 ├── postings/                    # Raw job posting text, pasted manually for pages Claude can't fetch
 │   └── <Company> - <Job Title>.txt  # Filename = company + job title, content = full posting text
+├── profile/                     # pending_facts.md: facts you stated that a session could not yet write to the profile
 ├── applications/                # Past job applications
 │   └── <company>_<role>/
 │       ├── job_posting.md       # The original job posting (written by /apply, or pasted)
@@ -218,3 +219,9 @@ The command is designed to be re-run as your document collection grows. Each run
 - After adding reference letters
 - After recording outcomes for completed applications
 - After updating your master CV
+
+---
+
+## profile/
+
+`pending_facts.md` is written by `/apply` and `/interview`, never by you directly. When you tell a session a new fact (a metric, a correction, an answer to one of its questions) it writes the fact into `.claude/skills/job-application-assistant/01-candidate-profile.md`. Claude Code protects `.claude/`, so in a run where nobody can approve that edit, or when you decline it, the fact is staged here with your own words quoted instead of being lost. Staged facts count as profile facts when drafting, and the next `/apply`, `/interview` or `/setup` run offers to move them into the profile. Personal data: gitignored.
