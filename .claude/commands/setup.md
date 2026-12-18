@@ -108,6 +108,8 @@ Read these in parallel before extracting anything. You must know what is already
 
 Hold this content in context throughout Path A. Do not re-read.
 
+Also read `documents/profile/pending_facts.md` if it exists. Its entries are facts the user stated in an earlier `/apply` or `/interview` session that could not be written to the profile at the time. Offer them in Step A6 as additive changes to `01-candidate-profile.md` (or as conflicts, when one disagrees with the profile), and after writing the ones the user confirms, delete those entries from the staging file.
+
 ### Step A3: Parse Documents
 
 Read each document found in Step A1. Process subfolders in this order: `cv/`, `linkedin/`, `diplomas/`, `references/`, `projects/`, `applications/`.

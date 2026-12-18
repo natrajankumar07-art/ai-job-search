@@ -83,6 +83,8 @@ documents/projects/**
 # candidate's weak points.
 documents/applications/**
 documents/postings/**
+# Facts staged by /apply and /interview when the profile could not be written.
+documents/profile/**
 # Belt-and-braces, not the primary guard: nothing writes here. Prep packs land
 # in documents/applications/<company>_<role>/, covered above. Kept because
 # tools/security_guards.py pins it in REQUIRED_IGNORE_RULES.

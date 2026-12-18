@@ -214,6 +214,8 @@ REQUIRED_IGNORE_RULES = [
     "documents/projects/**",
     "documents/applications/**",
     "documents/postings/**",
+    # Facts staged by /apply and /interview when .claude/ could not be written.
+    "documents/profile/**",
     # Belt-and-braces, not the primary guard: nothing writes here.
     # /interview's prep packs land under documents/applications/**, above.
     "documents/interview/**",
