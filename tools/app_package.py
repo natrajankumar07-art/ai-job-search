@@ -24,12 +24,20 @@ tools/approval_store.py, finalizes one. answers.json may not carry a sensitive
 category (salary, visa, consent, ...): such a question belongs in
 declarations.json, so it cannot slip through as an ordinary answer.
 
+The fit score must be the latest evaluation, not a copy from an earlier package
+version: when job_search_tracker.csv has a fit_rating for this company and role
+(written by /apply Step 1 and refreshed on every redraft), build refuses a
+review.fit.score that differs from it. A fit.verdict must name the band that
+score falls in (rank_state.BANDS), so a stale "strong fit" cannot sit next to
+a lower score.
+
 Standard library only. Exit 0 on success, 1 with a JSON error on stderr.
 """
 
 from __future__ import annotations
 
 import argparse
+import csv
 import hashlib
 import json
 import os
@@ -45,6 +53,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from job_key import make_key  # noqa: E402
+from rank_state import band as fit_band  # noqa: E402
 
 SCHEMA = 1
 APPLICATIONS_DIR = ROOT / "documents" / "applications"
@@ -247,6 +256,10 @@ def validate_review(data) -> dict:
         raise PackageError("review.fit.score must be a whole number 0-100")
     if not _text(fit.get("explanation")):
         raise PackageError("review.fit.explanation is required")
+    verdict = _opt_text(fit.get("verdict"), "fit.verdict")
+    expected = fit_band(score)
+    if verdict and not verdict.casefold().startswith(expected.casefold()):
+        raise PackageError(f"review.fit.verdict '{verdict}' does not match score {score}, which is '{expected}'")
     return {
         "location": _opt_text(data.get("location"), "location"),
         "employment_type": _opt_text(data.get("employment_type"), "employment_type"),
@@ -258,12 +271,38 @@ def validate_review(data) -> dict:
         "work_authorization": {"country": _text(auth.get("country")), "status": _text(auth.get("status")),
                                "sponsorship_required": sponsorship,
                                "posting_says": _opt_text(auth.get("posting_says"), "work_authorization.posting_says")},
-        "fit": {"score": score, "verdict": _opt_text(fit.get("verdict"), "fit.verdict"),
+        "fit": {"score": score, "verdict": verdict,
                 "explanation": _text(fit.get("explanation")),
                 "strengths": _text_list(fit.get("strengths", []), "fit.strengths"),
                 "gaps": _text_list(fit.get("gaps", []), "fit.gaps"),
                 "risks": _text_list(fit.get("risks", []), "fit.risks")},
     }
+
+
+def _fold(text: str) -> str:
+    text = unicodedata.normalize("NFKC", text or "").casefold()
+    return " ".join(re.findall(r"[^\W_]+", text))
+
+
+def latest_fit_rating(tracker: Path, company: str, role: str):
+    """The tracker's fit_rating for this company and role, or None.
+
+    None when the tracker is missing, has no matching row, or the value is not
+    a whole number 0-100. The last matching row wins, as /apply updates one row
+    per vacancy in place.
+    """
+    try:
+        handle = open(tracker, encoding="utf-8", newline="")
+    except OSError:
+        return None
+    key = (_fold(company), _fold(role))
+    rating = None
+    with handle:
+        for row in csv.DictReader(handle):
+            if (_fold(row.get("company") or ""), _fold(row.get("role") or "")) == key:
+                value = (row.get("fit_rating") or "").strip()
+                rating = int(value) if value.isdigit() and int(value) <= 100 else None
+    return rating
 
 
 def _check_pdf(path: Path, what: str) -> None:
@@ -291,7 +330,7 @@ def next_version(package_root: Path) -> int:
 
 def build(*, company: str, role: str, vacancy_url: str, posting: Path, cv: Path, cover: Path,
           answers: Path, declarations: Path, review: Path, vacancy_id: str = "", applications_dir: Path | None = None,
-          now: datetime | None = None) -> dict:
+          now: datetime | None = None, tracker: Path | None = None) -> dict:
     company, role, vacancy_url = _text(company), _text(role), _text(vacancy_url)
     if not company or not role:
         raise PackageError("--company and --role are required")
@@ -308,6 +347,12 @@ def build(*, company: str, role: str, vacancy_url: str, posting: Path, cv: Path,
     answers_doc = validate_answers(_load_json(answers, "answers"))
     declarations_doc = validate_declarations(_load_json(declarations, "declarations"))
     review_doc = validate_review(_load_json(review, "review"))
+    if tracker is not None:
+        latest = latest_fit_rating(Path(tracker), company, role)
+        if latest is not None and latest != review_doc["fit"]["score"]:
+            raise PackageError(
+                f"review.fit.score is {review_doc['fit']['score']} but the latest evaluation in "
+                f"{Path(tracker).name} is {latest}; take the score from the tracker row, never from an earlier package")
 
     vacancy_key = make_key(company, role, vacancy_url)
     pid = package_id(vacancy_key)
@@ -394,6 +439,7 @@ def main(argv: list[str] | None = None) -> int:
     for flag in ("--company", "--role", "--vacancy-url", "--posting", "--cv", "--cover", "--answers", "--declarations", "--review"):
         b.add_argument(flag, required=True)
     b.add_argument("--vacancy-id", default="")
+    b.add_argument("--tracker", default=str(ROOT / "job_search_tracker.csv"), help=argparse.SUPPRESS)
     v = sub.add_parser("verify", help="recompute and check a package's hash")
     v.add_argument("package_dir")
     args = parser.parse_args(argv)
@@ -402,7 +448,7 @@ def main(argv: list[str] | None = None) -> int:
             result = build(company=args.company, role=args.role, vacancy_url=args.vacancy_url,
                            posting=Path(args.posting), cv=Path(args.cv), cover=Path(args.cover),
                            answers=Path(args.answers), declarations=Path(args.declarations),
-                           review=Path(args.review), vacancy_id=args.vacancy_id)
+                           review=Path(args.review), vacancy_id=args.vacancy_id, tracker=Path(args.tracker))
             print(json.dumps({k: result[k] for k in ("package_id", "version", "package_hash", "path")}, ensure_ascii=True))
             return 0
         result = verify(Path(args.package_dir))

@@ -65,7 +65,8 @@ The facts the review email shows, taken only from the `/apply` Step 1 evaluation
 - `employment_type`, `salary`, `posted_date` and `deadline` are `null` when the posting does not state them; dates are `YYYY-MM-DD`.
 - `verification.status` is `open`, `likely_closed` or `unverified`. A closed vacancy is never packaged: stop and tell the user.
 - `work_authorization` comes from the Eligibility Gate in `04-job-evaluation.md` and the profile's Work authorization line; `sponsorship_required` is `null` when unclear.
-- `fit.score` is the whole-number 0-100 score from `/apply` Step 1; list gaps and risks honestly, including prototype-versus-deployed limits.
+- `fit.score` is the **latest** `/apply` Step 1 score: the `fit_rating` on this vacancy's row in `job_search_tracker.csv`, which `/apply` writes and refreshes on every evaluation and redraft. Read it from the tracker even when an earlier package version exists: **never copy `fit` from a previous `package/v<N>/review.json`**, because a redraft re-evaluates and the old score goes stale. `fit.verdict` is the band for that score from `04-job-evaluation.md` (Strong Fit 75+, Good Fit 60-74, Moderate Fit 45-59, Weak Fit 30-44, Poor Fit below 30), optionally followed by a short qualifier ("good fit (one point below strong)"). `tools/app_package.py build` refuses a score that differs from the tracker's `fit_rating` and a verdict that names a different band. Only when the tracker row has no `fit_rating` does the score come from the Step 1 evaluation in this conversation; if neither exists, stop and ask for `/apply` to be run.
+- Take `explanation`, `strengths`, `gaps` and `risks` from the latest evaluation in the same way; list gaps and risks honestly, including prototype-versus-deployed limits.
 
 ## Step 3: Build and register
 
