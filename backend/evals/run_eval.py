@@ -25,7 +25,7 @@ import sys
 from pathlib import Path
 
 from backend.ai_core.provider import (AnthropicProvider, Budget, ModelRequest, ProviderError, RecordedProvider,
-                                      save_recording)
+                                      describe_diagnostics, save_recording)
 from backend.ai_core.tasks import evaluate_fit
 
 EVALS = Path(__file__).resolve().parent
@@ -127,7 +127,12 @@ def run_case(folder: Path, case: dict, provider, budget: Budget, args) -> dict:
                 "checks": [{"check": c, "passed": p, "detail": d} for c, p, d in checks], "cost_usd": 0.0}
     except NotRecorded as exc:
         return {**row, "status": "not run", "reason": str(exc)}
-    except (ProviderError, evaluate_fit.TaskError) as exc:
+    except ProviderError as exc:
+        out = {**row, "status": "error", "reason": str(exc), "billed": exc.billed}
+        if exc.diagnostics:
+            out["diagnostics"] = exc.diagnostics
+        return out
+    except evaluate_fit.TaskError as exc:
         return {**row, "status": "error", "reason": str(exc)}
     if outcome == "held":
         return {**row, "status": "fail", "reason": "expected the guard to hold the posting, but the model was called"}
@@ -172,7 +177,8 @@ def main(argv=None) -> int:
 
     counts = {s: sum(r["status"] == s for r in report) for s in ("pass", "fail", "error", "not run")}
     if args.json:
-        print(json.dumps({"results": report, "counts": counts, "spent_usd": round(budget.spent_usd, 6)}, indent=2))
+        print(json.dumps({"results": report, "counts": counts, "spent_usd": round(budget.confirmed_usd, 6),
+                          "budget": budget.summary()}, indent=2))
     else:
         for row in report:
             detail = row.get("reason") or (f"{row['overall']} {row['band']}" if "overall" in row else "")
@@ -183,7 +189,13 @@ def main(argv=None) -> int:
             if "usage" in row:
                 print(f"  model {row['served_by']}, tokens {row['usage']}, cost "
                       + (f"${row['cost_usd']:.4f}" if row["cost_usd"] is not None else "unknown"))
-        print(", ".join(f"{n} {s}" for s, n in counts.items()) + f"; spent this run: ${budget.spent_usd:.4f}")
+        print(", ".join(f"{n} {s}" for s, n in counts.items()))
+        b = budget.summary()
+        print(f"budget: ${b['confirmed_usd']:.4f} confirmed spend, ${b['reserved_usd']:.4f} reserved for calls of "
+              f"unknown cost, ${b['remaining_usd']:.4f} of ${b['limit_usd']:.2f} remaining")
+        for r in b["open_reservations"]:
+            print(f"  reservation {r['id']}: ${r['amount_usd']:.4f} held ({r['reason']}); not confirmed spend - "
+                  "check the Anthropic Console usage page to see whether it was billed")
     if counts["fail"] or counts["error"]:
         return 1
     return 2 if counts["not run"] else 0

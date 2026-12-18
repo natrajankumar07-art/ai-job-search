@@ -12,6 +12,7 @@ import re
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from contextlib import redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,7 +23,7 @@ sys.path.insert(0, str(REPO))
 from backend.ai_core import pricing  # noqa: E402
 from backend.ai_core.provider import (AnthropicProvider, Budget, BudgetExceeded, ModelRefused,  # noqa: E402
                                       ModelRequest, ModelTruncated, ProviderError, RecordedProvider,
-                                      save_recording)
+                                      api_error_diagnostics, redact, save_recording)
 from backend.ai_core.tasks import evaluate_fit  # noqa: E402
 from backend.evals import run_eval  # noqa: E402
 
@@ -185,13 +186,73 @@ class BudgetTests(unittest.TestCase):
         self.assertAlmostEqual(budget.spent_usd, 0.028 * charged)
         self.assertLessEqual(budget.spent_usd, 1.00)
 
-    def test_unknown_cost_is_charged_at_the_worst_case(self):
+    def test_unknown_billing_is_reserved_not_spent(self):
+        request = evaluate_fit.build_request(CASE["profile"], POSTING)
+        worst = Budget.worst_case(request, ("claude-opus-5-5",))
+        budget = Budget(5.00)
+        budget.charge_failure(ProviderError("timeout", billed=None, diagnostics={"kind": "timeout"}),
+                              request, ("claude-opus-5-5",))
+        self.assertEqual(budget.confirmed_usd, 0.0)
+        self.assertEqual(budget.spent_usd, 0.0)  # the alias reports confirmed spend only
+        self.assertAlmostEqual(budget.reserved_usd, worst)
+        self.assertAlmostEqual(budget.remaining_usd, 5.00 - worst)
+        self.assertIn("timeout failure, billing unknown", budget.summary()["open_reservations"][0]["reason"])
+
+    def test_confirmed_unbilled_failure_changes_nothing(self):
         request = evaluate_fit.build_request(CASE["profile"], POSTING)
         budget = Budget(5.00)
-        budget.charge_failure(ProviderError("timeout", billed=None), request, ("claude-opus-5-5",))
-        self.assertAlmostEqual(budget.spent_usd, Budget.worst_case(request, ("claude-opus-5-5",)))
         budget.charge_failure(ProviderError("400", billed=False), request)
-        self.assertAlmostEqual(budget.spent_usd, Budget.worst_case(request, ("claude-opus-5-5",)))
+        self.assertEqual((budget.confirmed_usd, budget.reserved_usd, budget.remaining_usd), (0.0, 0.0, 5.00))
+
+    def test_confirmed_billed_failure_is_confirmed_spend(self):
+        request = evaluate_fit.build_request(CASE["profile"], POSTING)
+        budget = Budget(5.00)
+        budget.charge_failure(ProviderError("refused", billed=True, cost_usd=0.05), request)
+        self.assertAlmostEqual(budget.confirmed_usd, 0.05)
+        self.assertEqual(budget.reserved_usd, 0.0)
+
+    def test_billed_with_unknown_cost_is_reserved(self):
+        request = evaluate_fit.build_request(CASE["profile"], POSTING)
+        budget = Budget(5.00)
+        budget.charge_failure(ProviderError("odd", billed=True, cost_usd=None), request)
+        self.assertEqual(budget.confirmed_usd, 0.0)
+        self.assertGreater(budget.reserved_usd, 0.0)
+        self.assertIn("billed, cost unknown", budget.reservations[0].reason)
+
+    def test_reservation_still_blocks_spending_until_reconciled(self):
+        request = evaluate_fit.build_request(CASE["profile"], POSTING)
+        worst = Budget.worst_case(request)
+        budget = Budget(worst * 1.5)
+        budget.charge_failure(ProviderError("conn", billed=None), request)
+        with self.assertRaisesRegex(BudgetExceeded, "reserved for calls of unknown cost"):
+            budget.check(request)
+        budget.reconcile(1, 0.0)  # the Console showed no charge
+        self.assertEqual((budget.reserved_usd, budget.confirmed_usd), (0.0, 0.0))
+        budget.check(request)  # allowed again
+
+    def test_reconcile_moves_a_hold_to_confirmed_and_is_explicit(self):
+        budget = Budget(5.00)
+        r = budget.reserve(0.76, "connection failure, billing unknown")
+        budget.reconcile(r.id, 0.12)
+        self.assertAlmostEqual(budget.confirmed_usd, 0.12)
+        self.assertEqual(budget.reserved_usd, 0.0)
+        self.assertAlmostEqual(budget.remaining_usd, 4.88)
+        with self.assertRaises(ValueError):
+            budget.reconcile(r.id, 0.0)  # once only
+        with self.assertRaises(KeyError):
+            budget.reconcile(99, 0.0)
+        with self.assertRaises(ValueError):
+            budget.reconcile(budget.reserve(0.1, "x").id, -1)
+
+    def test_success_without_a_known_cost_is_reserved(self):
+        request = evaluate_fit.build_request(CASE["profile"], POSTING)
+        response = fake_response(FIXTURE, model="claude-unpriced-model")
+        result = AnthropicProvider(client=fake_client(response)[0]).complete(request)
+        self.assertIsNone(result.cost_usd)
+        budget = Budget(5.00)
+        budget.charge(result, request)
+        self.assertEqual(budget.confirmed_usd, 0.0)
+        self.assertAlmostEqual(budget.reserved_usd, Budget.worst_case(request))
 
     def test_worst_case_covers_the_fallback_model(self):
         request = evaluate_fit.build_request(CASE["profile"], POSTING)
@@ -380,6 +441,240 @@ class RecordingAndEvalTests(unittest.TestCase):
             self.assertIn("SYNTHETIC", case["synthetic"])
             self.assertIn("SYNTHETIC TEST DATA", (folder / case["posting_file"]).read_text(encoding="utf-8"))
             self.assertIn("SYNTHETIC", json.loads((run_eval.PROFILES / case["profile_file"]).read_text())["synthetic"])
+
+
+class _FakeRequest:
+    def __init__(self, retries_taken=None):
+        self.extensions = {} if retries_taken is None else {"retries_taken": retries_taken}
+        # A real request carries these; diagnostics must never read or show them.
+        self.headers = {"x-api-key": "sk-ant-api03-SECRETVALUE", "authorization": "Bearer SECRETTOKEN"}
+        self.content = b"PROFILE-AND-POSTING-CONTENT"
+
+
+class FakeAPIError(Exception):
+    def __init__(self, message, request=None):
+        super().__init__(message)
+        self.message = message
+        self.request = request
+
+
+class FakeConnectionError(FakeAPIError):
+    pass
+
+
+class FakeTimeoutError(FakeConnectionError):
+    pass
+
+
+class FakeStatusError(FakeAPIError):
+    def __init__(self, message, status_code, request_id=None, error_type=None, retry_after=None, retries_taken=None):
+        request = _FakeRequest(retries_taken)
+        super().__init__(message, request)
+        self.status_code = status_code
+        self.request_id = request_id
+        self.type = error_type
+        self.response = SimpleNamespace(request=request,
+                                        headers={"retry-after": retry_after} if retry_after else {})
+
+
+class RaisingMessages:
+    def __init__(self, exc):
+        self.exc = exc
+        self.calls = 0
+
+    def create(self, **params):
+        self.calls += 1
+        raise self.exc
+
+
+def raising_provider(exc, max_retries=2):
+    messages = RaisingMessages(exc)
+    client = SimpleNamespace(beta=SimpleNamespace(messages=messages), messages=messages, max_retries=max_retries)
+    provider = AnthropicProvider(client=client)
+    provider._api_error, provider._status_error = FakeAPIError, FakeStatusError
+    provider._connection_error, provider._timeout_error = FakeConnectionError, FakeTimeoutError
+    return provider
+
+
+def chained(exc, *causes):
+    """Raise exc from a chain of causes, as the SDK does with `raise ... from err`."""
+    inner = None
+    for cause in reversed(causes):
+        if inner is not None:
+            cause.__cause__ = inner
+        inner = cause
+    exc.__cause__ = inner
+    return exc
+
+
+class DiagnosticsTests(unittest.TestCase):
+    """API failures keep their type, cause, retries and status, redacted and without request content."""
+
+    def fail_with(self, exc, **kw):
+        request = evaluate_fit.build_request(CASE["profile"], POSTING)
+        with self.assertRaises(ProviderError) as ctx:
+            raising_provider(exc, **kw).complete(request)
+        return ctx.exception
+
+    def assert_safe(self, error):
+        text = str(error) + json.dumps(error.diagnostics)
+        for secret in ("SECRETVALUE", "SECRETTOKEN", "PROFILE-AND-POSTING-CONTENT", "Alex Morgan", "Meridian"):
+            self.assertNotIn(secret, text)
+
+    def test_connection_error_keeps_cause_chain_and_retries(self):
+        exc = chained(FakeConnectionError("Connection error.", _FakeRequest(retries_taken=2)),
+                      RuntimeError("wrapped"), ConnectionRefusedError(61, "Connection refused"))
+        error = self.fail_with(exc)
+        d = error.diagnostics
+        self.assertIsNone(error.billed)
+        self.assertEqual(d["kind"], "connection")
+        self.assertEqual(d["error_type"], "FakeConnectionError")
+        self.assertEqual(d["cause_chain"], ["RuntimeError", "ConnectionRefusedError"])
+        self.assertEqual(d["os_error"], "errno 61: Connection refused")
+        self.assertEqual((d["retries_taken"], d["max_retries"]), (2, 2))
+        self.assertIn("connection: FakeConnectionError", str(error))
+        self.assertIn("retries 2/2", str(error))
+        self.assert_safe(error)
+
+    def test_timeout_is_reported_as_a_timeout(self):
+        error = self.fail_with(FakeTimeoutError("Request to api.anthropic.com timed out after 600s", _FakeRequest(0)))
+        self.assertEqual(error.diagnostics["kind"], "timeout")
+        self.assertIsNone(error.billed)
+        self.assertIn("timed out after 600s", str(error))
+
+    def test_http_status_error_is_unbilled_with_status_details(self):
+        exc = FakeStatusError("Error code: 429 - rate limited", 429, request_id="req_abc123",
+                              error_type="rate_limit_error", retry_after="30", retries_taken=2)
+        error = self.fail_with(exc)
+        d = error.diagnostics
+        self.assertIs(error.billed, False)
+        self.assertEqual((d["kind"], d["status_code"], d["request_id"], d["api_error_type"], d["retry_after"]),
+                         ("http_status", 429, "req_abc123", "rate_limit_error", "30"))
+        self.assertIn("HTTP 429 rate_limit_error", str(error))
+        self.assertIn("request id req_abc123", str(error))
+
+    def test_secrets_in_messages_and_causes_are_redacted(self):
+        exc = chained(FakeConnectionError("failed with x-api-key: sk-ant-api03-SECRETVALUE", _FakeRequest()),
+                      OSError(13, "Bearer SECRETTOKEN rejected"))
+        error = self.fail_with(exc)
+        self.assert_safe(error)
+        self.assertIn("[REDACTED]", error.diagnostics["message"])
+        self.assertIn("[REDACTED]", error.diagnostics["os_error"])
+
+    def test_redact_covers_common_credential_shapes(self):
+        cases = {"key sk-ant-oat01-abc_DEF-123": "abc_DEF",
+                 "Authorization: Bearer eyJhbGciOi.payload.sig": "eyJhbGciOi",
+                 'api_key="sk-live-xyz"': "sk-live-xyz",
+                 "proxy http://user:p4ss@proxy.local:8080": "p4ss"}
+        for text, secret in cases.items():
+            with self.subTest(text=text):
+                self.assertNotIn(secret, redact(text))
+        self.assertLessEqual(len(redact("x" * 5000)), 303)
+
+    def test_non_api_exceptions_are_not_wrapped(self):
+        request = evaluate_fit.build_request(CASE["profile"], POSTING)
+        with self.assertRaises(KeyError):
+            raising_provider(KeyError("bug")).complete(request)
+
+    def test_failures_reach_the_budget_with_the_right_treatment(self):
+        cases = ((FakeConnectionError("Connection error.", _FakeRequest(2)), "connection"),
+                 (FakeTimeoutError("timed out", _FakeRequest(0)), "timeout"),
+                 (FakeStatusError("Error code: 500", 500), None))
+        for exc, kind in cases:
+            with self.subTest(type(exc).__name__):
+                budget = Budget(5.00)
+                with self.assertRaises(ProviderError):
+                    evaluate_fit.run(raising_provider(exc), CASE["profile"], POSTING, budget=budget)
+                self.assertEqual(budget.confirmed_usd, 0.0)
+                if kind:
+                    self.assertGreater(budget.reserved_usd, 0.7)  # worst case incl. the fallback model
+                    self.assertEqual(budget.reservations[0].reason, f"{kind} failure, billing unknown")
+                else:
+                    self.assertEqual(budget.reserved_usd, 0.0)
+
+    def test_eval_report_separates_confirmed_reserved_and_remaining(self):
+        exc = chained(FakeConnectionError("Connection error.", _FakeRequest(2)), RuntimeError("x"))
+        folder, case = next((f, c) for f, c in run_eval.load_cases() if c["id"] == CASE["id"])
+        budget = Budget(5.00)
+        args = run_eval.argparse.Namespace(model=None, effort="high", record=False)
+        row = run_eval.run_case(folder, case, raising_provider(exc), budget, args)
+        self.assertEqual(row["status"], "error")
+        self.assertIsNone(row["billed"])
+        self.assertEqual(row["diagnostics"]["cause_chain"], ["RuntimeError"])
+        summary = budget.summary()
+        self.assertEqual(summary["confirmed_usd"], 0.0)
+        self.assertGreater(summary["reserved_usd"], 0.0)
+        self.assertAlmostEqual(summary["remaining_usd"], 5.00 - summary["reserved_usd"])
+        self.assertEqual(len(summary["open_reservations"]), 1)
+        self.assertNotIn("Alex Morgan", json.dumps(row) + json.dumps(summary))
+
+    def test_diagnostics_without_sdk_classes_fall_back_to_other(self):
+        d = api_error_diagnostics(ValueError("boom"))
+        self.assertEqual((d["kind"], d["error_type"]), ("other", "ValueError"))
+
+
+try:
+    import anthropic as _anthropic  # noqa: E402
+    import httpx2 as _httpx2  # noqa: E402
+except ImportError:
+    _anthropic = None
+
+
+@unittest.skipIf(_anthropic is None, "anthropic SDK not installed")
+class RealSDKDiagnosticsTests(unittest.TestCase):
+    """The same checks against the installed SDK's own error classes, over an
+    offline mock transport: nothing leaves the machine and no key is used."""
+
+    def provider(self, handler, max_retries=1):
+        http = _httpx2.Client(transport=_httpx2.MockTransport(handler))
+        client = _anthropic.Anthropic(api_key="sk-ant-api03-SECRETVALUE", http_client=http, max_retries=max_retries,
+                                      base_url="https://api.anthropic.invalid")
+        return AnthropicProvider(client=client)
+
+    def complete(self, provider):
+        with self.assertRaises(ProviderError) as ctx:
+            provider.complete(evaluate_fit.build_request(CASE["profile"], POSTING))
+        return ctx.exception
+
+    def no_sleep(self):
+        return unittest.mock.patch.object(_anthropic.Anthropic, "_sleep_for_retry", lambda *a, **k: None)
+
+    def test_connect_error(self):
+        def handler(request):
+            raise _httpx2.ConnectError("[Errno 61] Connection refused", request=request)
+        with self.no_sleep():
+            error = self.complete(self.provider(handler))
+        d = error.diagnostics
+        self.assertEqual((d["kind"], d["error_type"]), ("connection", "APIConnectionError"))
+        self.assertIn("ConnectError", d["cause_chain"])
+        self.assertEqual((d.get("retries_taken"), d["max_retries"]), (1, 1))
+        self.assertIsNone(error.billed)
+        self.assertNotIn("SECRETVALUE", str(error) + json.dumps(d))
+
+    def test_non_network_failure_shows_its_real_cause(self):
+        def handler(request):
+            raise RuntimeError("something outside the network layer")
+        error = self.complete(self.provider(handler, max_retries=0))
+        d = error.diagnostics
+        self.assertEqual(d["message"], "Connection error.")  # all the SDK message says
+        self.assertEqual(d["cause_chain"][0], "RuntimeError")  # the part that was being lost
+
+    def test_timeout(self):
+        def handler(request):
+            raise _httpx2.ReadTimeout("timed out", request=request)
+        error = self.complete(self.provider(handler, max_retries=0))
+        self.assertEqual((error.diagnostics["kind"], error.diagnostics["error_type"]), ("timeout", "APITimeoutError"))
+
+    def test_status_error(self):
+        def handler(request):
+            return _httpx2.Response(529, headers={"request-id": "req_test529"},
+                                    json={"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}})
+        with self.no_sleep():
+            error = self.complete(self.provider(handler, max_retries=0))
+        d = error.diagnostics
+        self.assertIs(error.billed, False)
+        self.assertEqual((d["kind"], d["status_code"], d["request_id"], d["api_error_type"]),
+                         ("http_status", 529, "req_test529", "overloaded_error"))
 
 
 class CaseSetTests(unittest.TestCase):

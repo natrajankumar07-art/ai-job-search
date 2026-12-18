@@ -63,11 +63,29 @@ Live runs use credentials from your environment (`ant auth login`, or
 **Budget.** `--budget-usd` (default 1.00) refuses a call whose worst case could take
 spending past the limit. The worst case is full `max_tokens` output at the requested
 model's price plus the same at the dearest fallback model, because a decline after
-output starts bills both: about $0.76 per `evaluate_fit` call. Calls that fail after
-the API billed them (refusal, truncation, unreadable output) are charged their reported
-cost; a failure whose cost is unknown is charged the worst case. A request the API
-rejected with an error status is not charged. The estimate counts one token per two
-characters, which is pessimistic but not a guarantee. Exit codes: 0 all
+output starts bills both: about $0.76 per `evaluate_fit` call. The run reports three figures:
+
+- **confirmed**: cost the API reported, including calls that failed after it billed
+  them (refusal, truncation, unreadable output);
+- **reserved**: the worst case held for a call whose billing is unknown: a connection
+  failure or timeout (the request may have reached the API), or a billed call with no
+  known price. It still counts against the limit, so it blocks further calls, but it is
+  not reported as spent;
+- **remaining**: the limit minus both.
+
+A request the API rejected with an error status (4xx/5xx) is not billed and not held.
+Nothing releases a reservation automatically: check the Anthropic Console's usage page,
+then `Budget.reconcile(id, actual_usd)` with what it shows (0 if the call was not
+billed). The budget lives for one run, so a new run starts with nothing held; the
+Console, not this report, is the record of what was billed. The estimate counts one
+token per two characters, which is pessimistic but not a guarantee.
+
+**Errors.** An API failure is reported with its kind (`connection`, `timeout`,
+`http_status`), the SDK error type, the underlying cause chain (type names, plus the OS
+error code for socket and TLS failures), retries taken, and for status errors the HTTP
+status, API error type and request id. Messages are redacted of credential-shaped text;
+request headers, the profile and the posting are never included. `--json` gives the
+same details per case under `diagnostics`. Exit codes: 0 all
 passed, 1 a failure or error, 2 a case has no recording yet.
 
 ### Evaluation cases
