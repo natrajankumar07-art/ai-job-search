@@ -1,5 +1,5 @@
 ---
-framework_version: 1.4.13
+framework_version: 1.4.14
 ---
 
 # CV Templates and Tailoring Guide
@@ -51,6 +51,15 @@ A compile that stops on ``! LaTeX Error: File `<file>' not found`` (a `.sty` or 
 % ToUnicode maps to U+1F7E4, so each bullet extracts as an emoji in the PDF
 % text layer that ATS parsers read. Use moderncv.cls's own text bullet instead.
 \renewcommand*{\labelitemi}{\strut\textcolor{color1}{\large\rmfamily\textbullet}}
+% Banking's contact icons are FontAwesome glyphs that reach the PDF text layer
+% as names ("MOBILE-ANDROID-ALT", an envelope symbol), so an ATS reads them in
+% front of the number and the address. Blank them: the contact line then
+% extracts as plain text. \def, not \renewcommand, so a moderncv version that
+% names these symbols differently still compiles.
+\def\mobilephonesymbol{}
+\def\fixedphonesymbol{}
+\def\faxphonesymbol{}
+\def\emailsymbol{}
 
 \usepackage[utf8]{inputenc}
 % pdflatex fallback only (the documented engine is lualatex, which skips this
@@ -134,6 +143,8 @@ The `\renewcommand*` on `\namefont` and the three `\colorlet` lines in the pream
 Two related patterns are fine and should be kept:
 - `\vspace{1pt}` immediately after `\section{...}` (between section heading and first item) - this is between the heading and the list, not between list items.
 - `\vspace{3pt}` between top-level `\cventry` blocks in Professional Experience or Education - this gives breathing room between roles and renders consistently.
+
+**Entries take an empty label: `\item[]{\cventry{...}}`.** Experience and Education entries sit in an `itemize` list for its indentation, and a bare `\item` prints the blue section bullet in front of every employer and degree, which also lands in the text layer as a stray `•`. `\item[]` keeps the same indentation and spacing with no bullet. Plain list items (competencies, languages, references) keep their bullets.
 
 ### Section headings must match the CV's language (important)
 
@@ -226,7 +237,7 @@ Use the posting's own core term in the matching bullet's bold label when it trut
 State completion inside the entry itself:
 
 ```latex
-\item{\cventry{2025-2026}{[Degree], [Field]}{[Institution]}{[Location]}{}{\vspace{1pt}
+\item[]{\cventry{2025-2026}{[Degree], [Field]}{[Institution]}{[Location]}{}{\vspace{1pt}
 In progress, expected [Month Year]. [Relevant topics]
 }}
 ```
@@ -316,7 +327,7 @@ After writing the CV and before presenting to the user, always compile and visua
 Add `\needspace{5\baselineskip}` immediately before the problematic `\cventry`:
 ```latex
 \needspace{5\baselineskip}
-\item{\cventry{YEAR-YEAR}{Role Title}{Organization}{Location}{}{...}}
+\item[]{\cventry{YEAR-YEAR}{Role Title}{Organization}{Location}{}{...}}
 ```
 Include `\usepackage{needspace}` in the preamble.
 
@@ -345,7 +356,7 @@ Extraction tries **pypdf** first (`pip install pypdf`, BSD license), then Popple
 
 What to check in the extraction:
 
-- **Contact details as literal text.** The stock template's fontawesome contact icons extract as glyph names (`MOBILE-ALT`, `Envelope`) - harmless noise, because the actual address and number are printed beside them. The failure mode is a contact detail carried *only* by an icon or a hyperlink (a link whose visible text is a word like `LinkedIn`: the URL lives only in the link target, which is not in the text layer): invisible to an ATS. The email address, and the LinkedIn and GitHub URLs where the CV lists them, must appear as printed text.
+- **Contact details as literal text.** The stock template blanks its fontawesome phone and email icons, so the contact line extracts as plain text. A custom template or an older CV may still extract them as glyph names (`MOBILE-ANDROID-ALT`, `Envelope`) - harmless noise, because the actual address and number are printed beside them. The failure mode is a contact detail carried *only* by an icon or a hyperlink (a link whose visible text is a word like `LinkedIn`: the URL lives only in the link target, which is not in the text layer): invisible to an ATS. The email address, and the LinkedIn and GitHub URLs where the CV lists them, must appear as printed text.
 - **No garbled output.** `(cid:NNN)` markers or `�` characters mean a font is embedded without a Unicode mapping - an ATS sees the same garbage. This shows up with unusual fonts in custom templates, not with the stock moderncv setup under lualatex.
 - **Reading order.** The stock banking style is single-column, so extraction order matches visual order. Custom templates (via `/add-template`) with sidebars or multi-column layouts can interleave unrelated lines; if extraction order is scrambled, the user is trading ATS compatibility for looks and should be told.
 - **Keyword coverage.** Match the posting's required/preferred terms against the extracted text, in the posting's language. Prefer the posting's exact term over a synonym when it is truthfully applicable (hard keywords only, per `10-echo-traps.md`) - ATS matching is often literal. Never add a keyword the profile does not support. `verify_pdf.py --contains` folds both sides for whitespace, Unicode normalization (NFC) and LaTeX's typographic substitutions before comparing - `'` reaches the text layer as U+2019 and `--` as U+2013, so `--contains "Master's degree"` and `--contains "2016-2024"` match what the template actually renders. The dumped `.txt` is never folded: it is the raw layer the ATS sees, which is why the date-range check below reads the dump, not `--contains`.
@@ -360,8 +371,8 @@ Two independent causes, both easy to avoid:
 1. **`--` in a `\cventry` date renders as an en-dash (U+2013), not a hyphen.** LaTeX ligatures `--` (two ASCII hyphens, U+002D) into a single en-dash glyph, so `2016--2024` reaches the PDF text layer as `2016<U+2013>2024`. Many parsers split date ranges only on an ASCII hyphen and see no range at all. Write the date argument with a **single hyphen**:
 
    ```latex
-   \item{\cventry{2016-2024}{Role Title}{Organization}{Location}{}{...}}   % parses
-   \item{\cventry{2016--2024}{Role Title}{Organization}{Location}{}{...}}  % en-dash, may not
+   \item[]{\cventry{2016-2024}{Role Title}{Organization}{Location}{}{...}}   % parses
+   \item[]{\cventry{2016--2024}{Role Title}{Organization}{Location}{}{...}}  % en-dash, may not
    ```
 
    This applies to the **date argument only**. Keep `--` everywhere it is typographically correct in prose, for example a numeric range like `EUR 600k--1M`.
@@ -369,7 +380,7 @@ Two independent causes, both easy to avoid:
 2. **A bare single year gives the parser no end date.** A short contract, mandate or internship written as `\cventry{2016}` imports as a start date with nothing to close it. Use an explicit range, with months where the role ran under a year:
 
    ```latex
-   \item{\cventry{Mar 2016 - Jul 2016}{Contract Role}{Client}{Location}{}{...}}
+   \item[]{\cventry{Mar 2016 - Jul 2016}{Contract Role}{Client}{Location}{}{...}}
    ```
 
    Where a genuine range exists, use it even when a single year would be factually accurate - a degree written `1995` is true but imports worse than `1992-1995`. Do not invent a start date you do not have; a lone graduation year is fine, just expect it to be typed in by hand.

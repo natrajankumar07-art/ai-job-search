@@ -29,8 +29,10 @@ EXAMPLE_COVER = REPO / "cover_letters" / "cover_example.tex"
 # \item whose body starts with [ - with or without whitespace between.
 # LaTeX skips spaces while scanning for the optional argument, so
 # `\item [text]` and `\item[text]` both swallow the text as a label.
-# The safe spelling `\item {[text]}` does not match.
-UNBRACED_BRACKET_ITEM = re.compile(r"\\item\s*\[")
+# The safe spelling `\item {[text]}` does not match. An empty label,
+# `\item[]`, has no text to swallow: the CV guide uses it so cventry headers
+# carry no bullet, so it is exempt.
+UNBRACED_BRACKET_ITEM = re.compile(r"\\item\s*\[(?!\])")
 
 # The escapes both guidance files must document. `%` is the load-bearing
 # one: it truncates silently. The others fail loudly or corrupt spacing.
@@ -85,6 +87,12 @@ class TestBulletBracketTrap(unittest.TestCase):
 
     def test_cv_guide_does_not_teach_the_broken_pattern(self):
         self.assert_no_unbraced_bracket_items(CV_TEMPLATES)
+
+    def test_only_the_empty_label_is_exempt(self):
+        for trap in (r"\item [text]", r"\item[text]", r"\item  [x]"):
+            self.assertTrue(UNBRACED_BRACKET_ITEM.search(trap), trap)
+        for safe in (r"\item[]{\cventry{2020-2021}{Role}{Org}{}{}{}}", r"\item {[text]}"):
+            self.assertIsNone(UNBRACED_BRACKET_ITEM.search(safe), safe)
 
 
 class TestSpecialCharacterGuidance(unittest.TestCase):
