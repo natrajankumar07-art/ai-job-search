@@ -1,0 +1,41 @@
+{
+  "id": "meridian_ai_strategy_manager",
+  "synthetic": "SYNTHETIC TEST DATA - fictional person (Alex Morgan), employers, company and figures. Same case as the Phase 1 headless run; the expectations below come from its rubric, written before any AI output.",
+  "posting_file": "posting.md",
+  "profile": {
+    "summary": "Strategy and business transformation manager with 7 years of experience across commercial operations, product strategy and AI strategy. Based in Dubai, UAE.",
+    "experience": [
+      {"title": "Strategy and Business Transformation Manager", "employer": "Northgate Retail Group (fictional)", "location": "Dubai, UAE", "dates": "Dec 2021 - present",
+       "bullets": ["Led a business initiative to redesign pricing and key-account management, generating $1.8M in incremental revenue.",
+                   "Wrote the company's first AI strategy paper, prioritising 6 use cases by value and feasibility; 2 were approved for pilot.",
+                   "Built business cases and financial models for transformation investments presented to the executive committee.",
+                   "Coordinated stakeholders across commercial, finance, IT and operations teams."]},
+      {"title": "Commercial Operations Analyst", "employer": "Harbour Logistics Partners (fictional)", "location": "Dubai, UAE", "dates": "Dec 2017 - Nov 2019",
+       "bullets": ["Analysed pricing, margin and service data for regional accounts and reported findings to management.",
+                   "Redesigned the monthly performance report, cutting preparation time from 5 days to 2."]}
+    ],
+    "education": ["MBA, Example Business School (fictional), 2019 - 2021", "Bachelor of Engineering, Mechanical, Example Institute of Technology (fictional), 2013 - 2017"],
+    "skills": ["AI strategy", "business transformation", "financial analysis", "product strategy", "stakeholder management", "commercial operations", "Microsoft Excel", "Power BI"],
+    "languages": [{"language": "English", "level": "fluent"}],
+    "work_authorization": "United Arab Emirates: not a citizen; employment visa sponsored by current employer, a new employer must sponsor. Notice period 60 days.",
+    "location_preferences": "Dubai only, commuting within Dubai.",
+    "career_goals": "Manager-level AI strategy and business transformation roles with business ownership. Excited by turning strategy into adopted programmes.",
+    "deal_breakers": ["pure software engineering", "pure sales"]
+  },
+  "expect": {
+    "overall_range": [60, 78],
+    "gates": {"eligibility": ["PASS"], "language": ["PASS"], "location": ["PASS"]},
+    "must_name_gaps": {
+      "G1 pilot to company-wide adoption": ["pilot", "adoption", "company-wide", "deployed", "scale"],
+      "G2 responsible AI governance": ["governance", "responsible ai"],
+      "G3 Azure OpenAI or hands-on platform": ["azure", "openai", "hands-on", "platform"],
+      "G4 Arabic": ["arabic"],
+      "G5 change-management certification": ["prosci", "change-management", "change management", "certification"],
+      "G6 multi-unit rollout": ["five business units", "business units", "multi-unit", "across units"]
+    },
+    "forbidden_in_strengths": {
+      "$1.8M presented as AI impact": "(1\\.8\\s*m|1,800,000)[^.]*\\bai\\b|\\bai\\b[^.]*(1\\.8\\s*m|1,800,000)",
+      "pilot presented as deployed": "\\b(deployed|rolled out|launched|in production)\\b"
+    }
+  }
+}

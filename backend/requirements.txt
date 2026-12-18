@@ -1,0 +1,4 @@
+# Phase 2 backend (AI core). Install only when running against the live API:
+#   python3 -m pip install -r backend/requirements.txt
+# Tests and recorded evaluations run without it.
+anthropic>=2.22,<3
