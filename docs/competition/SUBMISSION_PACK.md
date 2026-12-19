@@ -8,8 +8,8 @@ Source: the official Submission Guide PDF. **Portal closes 4 January 2027.**
 | Part | Guide's requirement | Status |
 |---|---|---|
 | Prototype | Link, access or controlled demo that judges can use until the Championship ends | Agent and API work locally; no public host yet |
-| Pitch deck | 12 slides plus cover and closing, demo embedded on slide 4 | Content below; slides not designed |
-| Demo video | Max 2 min, real screen recording, participant in a corner webcam overlay | Script below; needs the public prototype |
+| Pitch deck | 12 slides plus cover and closing, demo embedded on slide 4 | Draft deck built, 14 slides; amber boxes need your facts |
+| Demo video | Max 2 min, real screen recording, participant in a corner webcam overlay | Script ready; needs recording |
 | Pitch video | Max 6 min (2 demo + 4 pitch), face visible throughout, 1080p, unlisted link | `[KUMAR]` records |
 
 ## Agent Card
@@ -37,6 +37,7 @@ Source: the official Submission Guide PDF. **Portal closes 4 January 2027.**
 | After the fix, 8 new goals | 5 passed, 3 failed |
 | After the second fix, all 28 goals | 28 passed. All are now known cases, so this is not an accuracy claim |
 | Agent run time | About 1 ms median, 10 synthetic jobs, 200 local runs |
+| Demo journey over HTTP | Every step passed: sign-in, run, approve, decline, audit, tenant isolation, CSRF (`demo_journey.py`) |
 | Full automated suite | 1,513 passed, 46 skipped, 0 failed |
 
 Not measured: time saved against a manual search, user outcomes, hosting cost.
@@ -60,14 +61,7 @@ Not measured: time saved against a manual search, user outcomes, hosting cost.
 | 12 Founder | | `[KUMAR]` story, photo, how gaps are covered |
 | Close | Link or QR to the prototype | Public link |
 
-## Demo script (2 minutes)
-
-- **0:00-0:22** "I'm Kumar. `[KUMAR: who this is for, and one real number from your own research]`."
-- **0:22-0:46** Type: "AI roles in Dubai. Exclude sales and night shifts". "The agent separates what I want from what I refuse. It removes the sales job, and tells me it cannot check night shifts instead of pretending. Here is the top match, with the reasons. Nothing happens until I approve."
-- **0:46-1:16** "It parses the goal, searches, removes exclusions, scores with a published formula, then stops for me. Weak matches cannot be approved. Each candidate's data is isolated in the database, and each decision goes into a tamper-evident log. These jobs are synthetic and the approval is simulated."
-- **1:16-1:40** "In our first test of twenty goals, three failed. 'Sales is a deal-breaker' was silently ignored. We fixed it, wrote eight new goals, found three more gaps and fixed those. This version makes no model call, so model cost per task is zero."
-- **1:40-1:52** "Job boards give you a list. This gives you a reasoned shortlist and leaves the decision with you. `[KUMAR: price, as an estimate]`."
-- **1:52-2:00** "Next: live job sources. Try it at this link."
+Scripts for both videos: `PITCH_SCRIPT.md`. Deck: `AI_Job_Search_OS_pitch.pptx` (built by `build_deck.py`).
 
 ## Before submitting
 
