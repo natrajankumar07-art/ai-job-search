@@ -61,6 +61,9 @@ The rule is enforced in the API's queries. Row-level security in the database st
 
 The `/app/` page is saved as a draft in B12 and is not published. The public site is not connected to the API. Connecting
 it needs a domain and hosting, which are on hold.
+
+Owner and contact: Kumar Natrajan, natrajan@iitkalumni.org
+
 ## Run it locally
 
 `python3 dashboard/workspace.py --web-origin http://127.0.0.1:4321` starts the API with synthetic accounts and a throwaway
