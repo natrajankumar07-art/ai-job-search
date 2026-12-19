@@ -127,3 +127,7 @@ company_research/*.json
 
 # Brainstorm mockups (superpowers visual companion) - never ship
 .superpowers/
+
+# Local workspace build (b12/local)
+b12/local/dist/
+b12/local/.env.local

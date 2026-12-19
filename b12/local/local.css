@@ -1,0 +1,3 @@
+/* The B12 stylesheet, unchanged; Tailwind is told to scan the B12 sources outside this folder. */
+@import "../src/styles/global.css";
+@source "../src";
