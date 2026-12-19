@@ -263,3 +263,15 @@ def list_audit_events(cur, *, limit: int = 100, after_seq: int = 0) -> list[dict
                     FROM audit_events WHERE org_id = {ORG} AND seq > %s ORDER BY seq LIMIT %s""",
                 (after_seq, limit))
     return cur.fetchall()
+
+
+def list_agent_decisions(cur, user_id, limit: int = 200) -> list[dict]:
+    """The user's own agent decisions, newest first, read from the append-only audit chain."""
+    cur.execute("""SELECT seq AS audit_seq, created_at, details->>'job_ref' AS job_id,
+                          replace(action, 'agent.decision_', '') AS decision,
+                          (details->>'score')::int AS score, details->>'band' AS band
+                     FROM audit_events
+                    WHERE org_id = app_current_org() AND actor_user_id = %s
+                      AND action IN ('agent.decision_approved', 'agent.decision_declined')
+                    ORDER BY seq DESC LIMIT %s""", (str(user_id), limit))
+    return [dict(r) for r in cur.fetchall()]

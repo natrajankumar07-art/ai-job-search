@@ -252,6 +252,8 @@ credentials are dropped or redacted.
 | `GET, POST /applications`; `GET /applications/{id}` | Application tracking |
 | `GET, POST /applications/{id}/events` | Status changes and notes |
 | `GET /jobs/{id}` | Background job status |
+| `POST /agent/runs` | Run the Phase 4 agent (`dashboard/agent.py`): synthetic jobs, documented formula, no LLM |
+| `GET, POST /agent/decisions` | The caller's approvals and declines, kept in the audit chain; the action itself is simulated |
 | `GET /usage`; `POST /usage/{id}/reconcile` | Monthly AI usage; reconcile a hold (owner, admin) |
 | `GET /audit-events`; `GET /audit-events/verify` | Audit trail and chain check |
 

@@ -35,6 +35,18 @@ class Activate(Body):
     token: str = Field(min_length=32, max_length=200)
 
 
+class AgentRun(Body):
+    goal: str = Field(default="", max_length=1000)
+    q: str = Field(default="", max_length=80)
+    location: str = Field(default="", max_length=80)
+    employment_type: str = Field(default="", max_length=80)
+
+
+class AgentDecision(Body):
+    job_id: str = Field(pattern=r"^j[0-9]{2}$")
+    decision: Literal["approved", "declined"]
+
+
 class RoleUpdate(Body):
     role: Literal["candidate", "recruiter", "organization_admin"]
 

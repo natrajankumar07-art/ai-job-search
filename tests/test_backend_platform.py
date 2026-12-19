@@ -565,6 +565,50 @@ class ApiResourceTests(PlatformTest):
                                               "source_id": r.json()["id"]}), 404, "not_found")
 
 
+# --- job-search agent ---------------------------------------------------------------------
+
+class AgentApiTests(PlatformTest):
+    RUNS, DECISIONS = "/api/v1/agent/runs", "/api/v1/agent/decisions"
+
+    def test_run_returns_the_existing_agents_result_labelled_synthetic(self):
+        from dashboard import agent
+        goal = "AI roles in Dubai. Exclude sales and night shifts"
+        r = self.api.post(self.RUNS, headers=self.h(self.viewer_a), json={"goal": goal})
+        self.assertEqual(r.status_code, 200, r.text)
+        got, want = r.json(), agent.run(goal)
+        self.assertEqual((got["synthetic_data"], got["llm_used"], got["actions_simulated"]), (True, False, True))
+        self.assertEqual([(x["job"]["id"], x["score"], x["band"]) for x in got["results"]],
+                         [(x["job"]["id"], x["score"], x["band"]) for x in want["results"]])
+        self.assertEqual(got["exclusions"], want["exclusions"])
+        self.assertEqual(got["filters"]["location"], "")  # a place in the goal is a priority, not a filter
+        self.assertEqual(got["priorities"]["locations"], ["Dubai"])
+        self.assertTrue(all(x["explanation"] for x in got["results"]))
+
+    def test_decisions_persist_in_the_audit_chain_and_stay_in_the_tenant(self):
+        r = self.api.post(self.DECISIONS, headers=self.h(), json={"job_id": "j01", "decision": "approved"})
+        self.assertEqual(r.status_code, 201, r.text)
+        self.assertTrue(r.json()["result"].startswith("Simulated"))
+        self.api.post(self.DECISIONS, headers=self.h(), json={"job_id": "j03", "decision": "declined"})
+        items = self.api.get(self.DECISIONS, headers=self.h()).json()["items"]
+        self.assertEqual([(i["job_id"], i["decision"]) for i in items], [("j03", "declined"), ("j01", "approved")])
+        self.assertEqual(items[1]["title"], "AI Transformation Manager")
+        self.assertEqual(self.api.get(self.DECISIONS, headers=self.hb()).json()["items"], [])
+        self.assertTrue(self.api.get("/api/v1/audit-events/verify", headers=self.h()).json()["ok"])
+        self.assertEqual(self.api.get("/api/v1/applications", headers=self.h()).json()["items"], [])
+
+    def test_refusals(self):
+        approve = {"job_id": "j01", "decision": "approved"}
+        post = lambda path, json, headers: self.api.post(path, headers=headers, json=json).status_code
+        self.assertEqual(post(self.RUNS, {"goal": "AI"}, {}), 401)
+        self.assertEqual(post(self.DECISIONS, approve, {}), 401)
+        self.assertEqual(post(self.DECISIONS, approve, self.h(self.owner_b, self.org_a)), 403)
+        self.assertEqual(post(self.DECISIONS, approve, self.h(self.viewer_a)), 403)  # read-only member
+        self.assertEqual(post(self.DECISIONS, {**approve, "job_id": "j10"}, self.h()), 409)  # weak match
+        self.assertEqual(post(self.DECISIONS, {**approve, "job_id": "j99"}, self.h()), 409)
+        self.assertEqual(post(self.DECISIONS, {**approve, "decision": "submitted"}, self.h()), 422)
+        self.assertEqual(post(self.RUNS, {"goal": "x" * 1001}, self.h()), 422)
+
+
 # --- background jobs ---------------------------------------------------------------------
 
 class JobLifecycleTests(PlatformTest):

@@ -36,6 +36,7 @@ from backend.app import audit, jobs, repositories as repo, services, usage
 from backend.app.db import SessionGrant, TenantRequired
 from backend.app.environment import backend_environment, is_local
 from backend.db.migrate import head_version
+from dashboard import agent as job_agent
 
 from . import schemas
 from .auth import (Authenticator, AuthConfigError, DevHeaderAuthenticator, Principal,
@@ -666,6 +667,48 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
             raise not_found("open usage reservation")
         return JSON(row)
 
+    # job-search agent (Phase 4) ----------------------------------------------------
+    # dashboard/agent.py does all parsing, matching and scoring. Its jobs and candidate are
+    # synthetic, no LLM is called, and an approval is simulated: only the decision is stored.
+
+    AGENT_NOTICE = {"synthetic_data": True, "llm_used": False, "actions_simulated": True}
+
+    async def agent_runs(request):
+        reader(request, {"candidate", "organization_admin"})
+        data = await body(request, schemas.AgentRun)
+        run = job_agent.run(data.goal, data.q, data.location, data.employment_type)
+        return JSON({**AGENT_NOTICE, "method": job_agent.METHOD, "weights": job_agent.WEIGHTS,
+                     "options": {"locations": job_agent.LOCATIONS, "employment_types": job_agent.EMPLOYMENT_TYPES},
+                     "goal": run["goal"], "filters": {k: run[k] for k in ("q", "location", "employment_type")},
+                     "priorities": {k: run["parsed"][k] for k in ("keywords", "locations", "employment_types")},
+                     "exclusions": run["exclusions"], "catalogue_size": len(job_agent.JOBS),
+                     "matched": run["matched"], "excluded": run["excluded"], "widened": run["widened"],
+                     "activity": [dict(zip(("step", "tool", "input", "output"), row)) for row in run["log"]],
+                     "results": [{**r, "explanation": job_agent.explain(r)} for r in run["results"]]})
+
+    async def agent_decisions(request):
+        roles = {"candidate", "organization_admin"}
+        if request.method == "POST":
+            p = writer(request, roles)
+            data = await body(request, schemas.AgentDecision)
+            entry = job_agent.Decisions().record_decision(data.job_id, data.decision)
+            if entry is None:
+                raise ApiError(409, "action_unavailable", "the agent proposes no such action for this job")
+            with db.tenant(p.org_id, p.tenant_grant) as cur:
+                event = audit.append(cur, p.org_id, f"agent.decision_{data.decision}", actor_kind="user",
+                                     actor_user_id=p.user_id, target_type="agent_job",
+                                     details={"job_ref": data.job_id, "score": entry["score"], "band": entry["band"],
+                                              "simulated": True})
+            return JSON({**AGENT_NOTICE, "job_id": data.job_id, "decision": data.decision,
+                         "result": entry["result"], "audit_seq": event["seq"]}, status_code=201)
+        p = reader(request, roles)
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
+            items = repo.list_agent_decisions(cur, p.user_id)
+        for item in items:
+            job = job_agent.job(item["job_id"]) or {}
+            item.update(title=job.get("title"), company=job.get("company"))
+        return JSON({**AGENT_NOTICE, "items": items})
+
     async def audit_events(request):
         p = reader(request, {"organization_admin"})
         with db.tenant(p.org_id, p.tenant_grant) as cur:
@@ -701,6 +744,8 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
         Route(f"{v1}/jobs/{{job_id}}", job, methods=["GET"]),
         Route(f"{v1}/usage", usage_summary, methods=["GET"]),
         Route(f"{v1}/usage/{{usage_id}}/reconcile", usage_reconcile, methods=["POST"]),
+        Route(f"{v1}/agent/runs", agent_runs, methods=["POST"]),
+        Route(f"{v1}/agent/decisions", agent_decisions, methods=["GET", "POST"]),
         Route(f"{v1}/audit-events", audit_events, methods=["GET"]),
         Route(f"{v1}/audit-events/verify", audit_verify, methods=["GET"]),
     ]
