@@ -82,6 +82,29 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("chain intact", audit.text)
         self.assertIn("agent.decision_approved", audit.text)
 
+    def test_each_account_is_scored_on_its_own_saved_profile(self):
+        top = lambda b: re.search(r"<h3>1\. <a[^>]*>([^<]+)", b.get("/?run=1").text)[1]
+        b = self.browser("other")
+        self.assertEqual(top(b), "Machine Learning Engineer")
+        self.assertIn("Demo Engineer", b.get("/?run=1").text)
+        self.assertNotIn("Demo Strategist", b.get("/profile").text)
+        self.assertEqual(top(self.browser("candidate")), "AI Transformation Manager")
+        # No profile of their own: told to save one, not scored on a colleague's.
+        admin = self.browser("admin")
+        page = admin.get("/?run=1")
+        self.assertEqual(page.status_code, 409)
+        self.assertIn('href="/profile"', page.text)
+        sent = {"display_name": "Synthetic admin", "headline": "", "years": "5", "locations": "", "employment_types": "",
+                "skills": "Product discovery, Agentic AI\nLLM applications, Go-to-market"}
+        save = lambda csrf, **change: admin.post("/profile", headers={"origin": HOST}, data={**sent, "csrf": csrf, **change})
+        self.assertEqual(save("forged").status_code, 403)
+        self.assertEqual(save(self.csrf(admin), years="many").status_code, 422)
+        self.assertEqual(save(self.csrf(admin)).status_code, 303)
+        self.assertEqual(top(admin), "Senior Product Manager, Agentic AI")
+        self.assertEqual(save(self.csrf(admin), skills="SQL, Tableau, Payments analytics").status_code, 303)
+        self.assertEqual(top(admin), "Data Analyst, Payments")
+        self.assertIn("Synthetic admin", admin.get("/profile").text)
+
     def test_signed_out_and_forged_requests_are_refused(self):
         anonymous = self.browser()
         for path in ("/", "/job/j01", "/decisions", "/profile", "/audit"):

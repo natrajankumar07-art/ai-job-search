@@ -20,6 +20,7 @@ from backend.api import app as api_module  # noqa: E402
 from backend.api.auth import SessionAuthenticator, new_session_token  # noqa: E402
 from backend.app.db import Database  # noqa: E402
 from backend.db import ephemeral, migrate  # noqa: E402
+from dashboard.agent import CANDIDATE  # noqa: E402
 
 PORT = 8765
 BASE = f"http://127.0.0.1:{PORT}/api/v1"
@@ -51,6 +52,10 @@ def journey(make_admin):
     anonymous = httpx.post(f"{BASE}/agent/runs", json={"goal": GOAL})
     step("agent refuses a caller who is not signed in", anonymous.status_code == 401)
     one, two = account("candidate-one"), account("candidate-two")
+    step("without a saved profile the agent does not score", one.post(f"{BASE}/agent/runs", json={"goal": GOAL}).status_code == 409)
+    save = lambda who, data: who.post(f"{BASE}/candidate-profiles", json={
+        "display_name": "Synthetic", "data": data, "is_synthetic": True}).status_code
+    step("both candidates save a profile", {save(one, CANDIDATE), save(two, {"skills": ["Python", "PyTorch", "MLOps", "Kubernetes"], "years": 4})} == {201})
     run = one.post(f"{BASE}/agent/runs", json={"goal": GOAL}).json()
     top = run["results"][0]
     step("agent run", bool(run["synthetic_data"]) and not run["llm_used"], f"{len(run['results'])} ranked, {run['excluded']} excluded")
@@ -58,6 +63,8 @@ def journey(make_admin):
         print(f"      exclusion {x['term']!r}: {'removed ' + str(x['removed']) if x['enforced'] else 'cannot be checked, user is told'}")
     for r in run["results"][:3]:
         print(f"      {r['score']:>3}  {r['band']}: {r['job']['title']} | missing: {', '.join(r['missing']) or 'none'}")
+    engineer = two.post(f"{BASE}/agent/runs", json={}).json()["results"][0]
+    step("the second candidate is scored on their own profile", engineer["job"]["id"] == "j04", engineer["job"]["title"])
     filtered = one.post(f"{BASE}/agent/runs", json={"goal": "AI", "location": "Remote", "employment_type": "Contract"}).json()
     step("location and type filters", {(r["job"]["location"], r["job"]["employment_type"]) for r in filtered["results"]} == {("Remote", "Contract")})
     approve = one.post(f"{BASE}/agent/decisions", json={"job_id": top["job"]["id"], "decision": "approved"})

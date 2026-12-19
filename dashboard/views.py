@@ -64,7 +64,7 @@ meter{width:70px;vertical-align:middle}.pipe{display:grid;grid-template-columns:
 align-items:center;padding:4px 0}.barrow progress{width:100%}
 .who{margin-left:auto;display:flex;gap:12px;align-items:center;font-size:13px}
 form.login{max-width:380px;display:grid;gap:12px}form.login label{display:grid;gap:4px;font-size:13px;color:var(--muted)}
-form.login input{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:6px}form.login button{padding:9px 14px}
+form.profile{max-width:640px}form.login input,form.login textarea{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:6px}form.login button{padding:9px 14px}
 .job{display:grid;grid-template-columns:1fr auto;gap:6px 18px}.job h3{margin:0;font-size:16px}.job p,.job .actions{margin:0;grid-column:1/-1}.actions{display:flex;gap:8px;align-items:center}
 :focus-visible{outline:3px solid #7aa7ee;outline-offset:2px}
 @media(max-width:800px){.who{margin-left:0}dl{grid-template-columns:1fr}.job{grid-template-columns:1fr}header nav a{display:inline-block;padding:3px 0}form.agentform{grid-template-columns:1fr}.barrow{grid-template-columns:1fr}

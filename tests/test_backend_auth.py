@@ -372,6 +372,10 @@ class AuthenticationTests(unittest.TestCase):
         org = {"x-organization-id": str(self.user_org(email)["org_id"])}
         run = lambda origin, csrf: api.post("/api/v1/agent/runs", json={"goal": "AI roles in Dubai"}, headers={
             **org, "origin": origin, "x-csrf-token": csrf})
+        self.assertEqual((run(site, token).status_code, run(site, token).json()["error"]["code"]), (409, "profile_required"))
+        saved = api.post("/api/v1/candidate-profiles", headers={**org, "origin": site, "x-csrf-token": token}, json={
+            "display_name": "Synthetic", "data": {"skills": ["AI strategy"], "years": 5}, "is_synthetic": True})
+        self.assertEqual(saved.status_code, 201)
         self.assertEqual(run(site, token).status_code, 200)
         refused = run(site, "wrong")
         self.assertEqual((refused.status_code, refused.headers["access-control-allow-origin"]), (403, site))

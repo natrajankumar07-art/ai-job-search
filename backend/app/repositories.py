@@ -16,7 +16,7 @@ import json
 
 ORG = "app_current_org()"
 
-PROFILE_COLS = "id, display_name, data, is_synthetic, created_at, updated_at"
+PROFILE_COLS = "id, display_name, data, is_synthetic, created_by, created_at, updated_at"
 RESUME_COLS = "id, profile_id, filename, media_type, byte_size, sha256, storage_key, status, created_at"
 SOURCE_COLS = "id, kind, name, base_url, enabled, created_at"
 POSTING_COLS = ("id, source_id, title, company, location, url, content_sha256, guard_verdict, "
@@ -51,9 +51,16 @@ def get_profile(cur, profile_id) -> dict | None:
 
 
 def list_profiles(cur, *, limit: int = 50, offset: int = 0) -> list[dict]:
-    cur.execute(f"""SELECT id, display_name, is_synthetic, created_at, updated_at FROM candidate_profiles
+    cur.execute(f"""SELECT id, display_name, is_synthetic, created_by, created_at, updated_at FROM candidate_profiles
                     WHERE org_id = {ORG} ORDER BY created_at DESC, id LIMIT %s OFFSET %s""", (limit, offset))
     return cur.fetchall()
+
+
+def get_own_profile(cur, user_id) -> dict | None:
+    """The profile this user created in the current organization (the newest, if several)."""
+    cur.execute(f"""SELECT {PROFILE_COLS} FROM candidate_profiles WHERE org_id = {ORG} AND created_by = %s
+                    ORDER BY created_at DESC, id LIMIT 1""", (str(user_id),))
+    return cur.fetchone()
 
 
 def update_profile(cur, profile_id, *, display_name: str | None = None, data: dict | None = None) -> dict | None:

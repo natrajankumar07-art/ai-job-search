@@ -1,7 +1,7 @@
 # Working prototype: how to run and demonstrate it
 
 The primary demo is the **candidate workspace** (`dashboard/workspace.py`): server-rendered pages in which every
-operation calls the real API and PostgreSQL. All jobs, accounts and the evaluated candidate are synthetic.
+operation calls the real API and PostgreSQL. All jobs, accounts and candidate profiles are synthetic.
 
 ## Start
 
@@ -18,19 +18,21 @@ deletes its database, so each start is a clean demo. Saved decisions last for th
 ## Demo procedure (about 3 minutes)
 
 1. Open <http://127.0.0.1:8770>. Signed out, every page leads to **Sign in**.
-2. Sign in as `candidate@example.test`. Open **Profile** to show the stored profile and preferences.
+2. Sign in as `candidate@example.test`. Open **Profile**: the skills, experience and preferences the agent scores with. They can be edited here.
 3. Open **Agent**, enter `AI roles in Dubai. Exclude sales and night shifts` and run it.
    Expect 12 jobs searched, 11 matched, 1 removed, and a note that "night shifts" could not be checked.
 4. Scroll to **Excluded jobs**: the sales role, with the reason.
 5. Open **AI Transformation Manager** for the explanation and score breakdown. **Approve** it.
 6. Go back to **Agent**, run again and **Reject** Founder's Office Associate. **Decisions** lists both.
 7. Open **Audit log**: refused, administrators only. Sign out.
-8. Sign in as `other@example.test`: no decisions and no profile, because it is a separate organization.
+8. Sign in as `other@example.test`: no decisions, because it is a separate organization, and a machine learning engineer's
+   profile. Run the agent with an empty goal: **Machine Learning Engineer** now ranks first.
 9. Sign in as `admin@example.test`: **Audit log** shows both events and that the hash chain is intact.
 
 ## Limits to state openly
 
-- The agent evaluates one built-in synthetic candidate, not the profile saved in the account.
+- Skills are matched by exact name, so a profile must use the posting's wording.
+- Exclusions are judged by fixed word rules on the job's responsibilities, title and category.
 - Scoring is a fixed formula. No LLM is called.
 - Approval saves a decision. No application is prepared or sent.
 - Registration is closed: there is no verification email service. The launcher creates the accounts.

@@ -570,12 +570,59 @@ class ApiResourceTests(PlatformTest):
 class AgentApiTests(PlatformTest):
     RUNS, DECISIONS = "/api/v1/agent/runs", "/api/v1/agent/decisions"
 
+    STRATEGIST = {"skills": ["AI strategy", "Stakeholder management", "Financial services", "Business case"], "years": 5,
+                  "locations": ["Dubai"], "employment_types": ["Full-time"]}
+    ENGINEER = {"skills": ["python", "PyTorch", "MLOps", "Kubernetes"], "years": 4, "locations": ["Riyadh"]}
+
+    def save(self, data, headers):
+        r = self.api.post("/api/v1/candidate-profiles", headers=headers,
+                          json={"display_name": "Synthetic", "data": data, "is_synthetic": True})
+        self.assertEqual(r.status_code, 201, r.text)
+        return r.json()
+
+    def setUp(self):
+        with self.db.owner() as cur:
+            cur.execute("DELETE FROM candidate_profiles")
+        self.mine = self.save(self.STRATEGIST, self.h())
+
+    def scores(self, headers):
+        r = self.api.post(self.RUNS, headers=headers, json={"goal": ""})
+        self.assertEqual(r.status_code, 200, r.text)
+        return {x["job"]["id"]: x["score"] for x in r.json()["results"]}, r.json()["profile"]
+
+    def test_jobs_are_scored_against_the_callers_own_profile_only(self):
+        self.save(self.ENGINEER, self.hb())
+        a, profile = self.scores(self.h())
+        b, _ = self.scores(self.hb())
+        self.assertEqual((profile["id"], profile["skills"]), (self.mine["id"], self.STRATEGIST["skills"]))
+        self.assertGreater(a["j01"], a["j04"])
+        self.assertGreater(b["j04"], b["j01"])
+        # A colleague in the same organization never gets this user's scores, nor a stand-in.
+        r = self.api.post(self.RUNS, headers=self.h(self.viewer_a), json={"goal": ""})
+        self.assert_error(r, 409, "profile_required")
+        # Editing the profile changes the next run and what may be approved.
+        approve = lambda: self.api.post(self.DECISIONS, headers=self.h(), json={"job_id": "j04", "decision": "approved"}).status_code
+        self.assertEqual(approve(), 409)
+        self.assertEqual(self.api.patch(f"/api/v1/candidate-profiles/{self.mine['id']}", headers=self.h(),
+                                        json={"data": self.ENGINEER}).status_code, 200)
+        self.assertEqual(self.scores(self.h())[0], b)
+        self.assertEqual(approve(), 201)
+
+    def test_an_incomplete_profile_is_refused_not_filled_in(self):
+        for data, lacking in (({}, "skills, years"), ({"skills": ["SQL"], "years": "five"}, "years"),
+                              ({"skills": "SQL", "years": 5}, "skills")):
+            with self.subTest(data=data):
+                self.api.patch(f"/api/v1/candidate-profiles/{self.mine['id']}", headers=self.h(), json={"data": data})
+                r = self.api.post(self.RUNS, headers=self.h(), json={"goal": "AI"})
+                self.assert_error(r, 409, "profile_required")
+                self.assertTrue(r.json()["error"]["message"].endswith(f"needs: {lacking}"), r.text)
+
     def test_run_returns_the_existing_agents_result_labelled_synthetic(self):
         from dashboard import agent
         goal = "AI roles in Dubai. Exclude sales and night shifts"
-        r = self.api.post(self.RUNS, headers=self.h(self.viewer_a), json={"goal": goal})
+        r = self.api.post(self.RUNS, headers=self.h(), json={"goal": goal})
         self.assertEqual(r.status_code, 200, r.text)
-        got, want = r.json(), agent.run(goal)
+        got, want = r.json(), agent.run(goal, profile=agent.profile_from(self.STRATEGIST)[0])
         self.assertEqual((got["synthetic_data"], got["llm_used"], got["actions_simulated"]), (True, False, True))
         self.assertEqual([(x["job"]["id"], x["score"], x["band"]) for x in got["results"]],
                          [(x["job"]["id"], x["score"], x["band"]) for x in want["results"]])

@@ -681,16 +681,30 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
         return JSON(row)
 
     # job-search agent (Phase 4) ----------------------------------------------------
-    # dashboard/agent.py does all parsing, matching and scoring. Its jobs and candidate are
-    # synthetic, no LLM is called, and an approval is simulated: only the decision is stored.
+    # dashboard/agent.py does all parsing, matching and scoring, against the signed-in user's own
+    # saved profile. Its jobs are synthetic, no LLM is called, and an approval is simulated: only
+    # the decision is stored.
 
     AGENT_NOTICE = {"synthetic_data": True, "llm_used": False, "actions_simulated": True}
 
+    def own_profile(cur, p):
+        """The caller's own profile row and its scoring fields. Never another member's, never a stand-in."""
+        row = repo.get_own_profile(cur, p.user_id)
+        if row is None:
+            raise ApiError(409, "profile_required", "save your candidate profile first; the agent scores jobs against it")
+        fields, lacking = job_agent.profile_from(row["data"])
+        if lacking:
+            raise ApiError(409, "profile_required", f"your candidate profile still needs: {', '.join(lacking)}")
+        return row, fields
+
     async def agent_runs(request):
-        reader(request, {"candidate", "organization_admin"})
+        p = reader(request, {"candidate", "organization_admin"})
         data = await body(request, schemas.AgentRun)
-        run = job_agent.run(data.goal, data.q, data.location, data.employment_type)
-        return JSON({**AGENT_NOTICE, "method": job_agent.METHOD, "weights": job_agent.WEIGHTS,
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
+            row, fields = own_profile(cur, p)
+        run = job_agent.run(data.goal, data.q, data.location, data.employment_type, fields)
+        return JSON({**AGENT_NOTICE,
+                     "profile": {**fields, **{k: row[k] for k in ("id", "display_name", "is_synthetic")}}, "method": job_agent.METHOD, "weights": job_agent.WEIGHTS,
                      "options": {"locations": job_agent.LOCATIONS, "employment_types": job_agent.EMPLOYMENT_TYPES},
                      "goal": run["goal"], "filters": {k: run[k] for k in ("q", "location", "employment_type")},
                      "priorities": {k: run["parsed"][k] for k in ("keywords", "locations", "employment_types")},
@@ -705,10 +719,11 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
         if request.method == "POST":
             p = writer(request, roles)
             data = await body(request, schemas.AgentDecision)
-            entry = job_agent.Decisions().record_decision(data.job_id, data.decision)
-            if entry is None:
-                raise ApiError(409, "action_unavailable", "the agent proposes no such action for this job")
             with db.tenant(p.org_id, p.tenant_grant) as cur:
+                _, fields = own_profile(cur, p)
+                entry = job_agent.Decisions().record_decision(data.job_id, data.decision, fields)
+                if entry is None:
+                    raise ApiError(409, "action_unavailable", "the agent proposes no such action for this job")
                 event = audit.append(cur, p.org_id, f"agent.decision_{data.decision}", actor_kind="user",
                                      actor_user_id=p.user_id, target_type="agent_job",
                                      details={"job_ref": data.job_id, "score": entry["score"], "band": entry["band"],
