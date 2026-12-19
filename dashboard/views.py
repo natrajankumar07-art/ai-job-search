@@ -61,7 +61,12 @@ form.agentform button{padding:8px 14px}
 meter{width:70px;vertical-align:middle}.pipe{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
 .pipe small{display:block;color:var(--muted)}.barrow{display:grid;grid-template-columns:210px 1fr 50px 1fr;gap:10px;
 align-items:center;padding:4px 0}.barrow progress{width:100%}
-@media(max-width:800px){form.agentform{grid-template-columns:1fr}.barrow{grid-template-columns:1fr}
+.who{margin-left:auto;display:flex;gap:12px;align-items:center;font-size:13px}
+form.login{max-width:380px;display:grid;gap:12px}form.login label{display:grid;gap:4px;font-size:13px;color:var(--muted)}
+form.login input{font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:6px}form.login button{padding:9px 14px}
+.job{display:grid;grid-template-columns:1fr auto;gap:6px 18px}.job h3{margin:0;font-size:16px}.job p,.job .actions{margin:0;grid-column:1/-1}.actions{display:flex;gap:8px;align-items:center}
+:focus-visible{outline:3px solid #7aa7ee;outline-offset:2px}
+@media(max-width:800px){.who{margin-left:0}dl{grid-template-columns:1fr}.job{grid-template-columns:1fr}header nav a{display:inline-block;padding:3px 0}form.agentform{grid-template-columns:1fr}.barrow{grid-template-columns:1fr}
 main{padding:16px}table{display:block;overflow-x:auto}}
 """
 
@@ -90,13 +95,17 @@ def ext_link(url) -> str:
     return f'<a class=url href="{e(url)}" rel="noopener noreferrer" target="_blank">{e(url)}</a>'
 
 
-def page(title: str, body: str, active: str = "/") -> str:
-    nav = "".join(f'<a href="{href}"{" class=on" if href == active else ""}>{e(label)}</a>' for href, label in NAV)
+FOOTER = "Local only. This dashboard can queue work for Claude Code; it cannot approve, send email or submit an application."
+
+
+def page(title: str, body: str, active: str = "/", links=NAV, aside: str = "", footer: str = FOOTER,
+         css: str = "/static/app.css") -> str:
+    nav = "".join(f'<a href="{href}"{" class=on" if href == active else ""}>{e(label)}</a>' for href, label in links)
     return f"""<!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="same-origin">
-<title>{e(title)} · AI Job Search OS</title><link rel="stylesheet" href="/static/app.css"></head>
-<body><header><strong>AI Job Search OS</strong><nav>{nav}</nav></header><main>{body}
-<footer>Local only. This dashboard can queue work for Claude Code; it cannot approve, send email or submit an application.</footer>
+<title>{e(title)} · AI Job Search OS</title><link rel="stylesheet" href="{e(css)}"></head>
+<body><header><strong>AI Job Search OS</strong><nav>{nav}</nav>{aside}</header><main>{body}
+<footer>{e(footer)}</footer>
 </main></body></html>"""
 
 

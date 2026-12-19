@@ -308,6 +308,8 @@ def run(goal: str = "", q: str = "", location: str = "", employment_type: str = 
     # A term that fits no posting in the whole catalogue cannot be enforced; say so instead of implying it was.
     exclusions = [{"term": t, "enforced": any(excluded_by(j, t) for j in JOBS),
                    "removed": sum(excluded_by(j, t) for j in found)} for t in parsed["exclusions"]]
+    removed = [{"job": j, "terms": terms} for j in found
+               if (terms := [t for t in parsed["exclusions"] if excluded_by(j, t)])]
     found = [j for j in found if not any(excluded_by(j, t) for t in parsed["exclusions"])]
     log.append(("Retrieve jobs", "search_jobs", f"{len(JOBS)} synthetic postings; {filters}",
                 f"{matched} matched" + (" after dropping goal keywords (none matched)" if widened else "")
@@ -321,6 +323,7 @@ def run(goal: str = "", q: str = "", location: str = "", employment_type: str = 
                 f"{len(proposals)} action(s) proposed; each waits for your explicit approval"))
     return {"goal": goal, "q": q, "location": location, "employment_type": employment_type, "filters": filters,
             "parsed": parsed, "exclusions": exclusions, "matched": matched, "excluded": matched - len(found),
+            "removed": removed,
             "results": results, "log": log, "widened": widened}
 
 
