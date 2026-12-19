@@ -564,7 +564,8 @@ OPEN_PAGE = page(PAGE_CHROME + " AI Strategy Manager. Lead AI adoption. " + PAGE
 
 class HandoffTests(Workspace):
     def approved(self):
-        built, code = self.issued()
+        # handoff.check reads the real clock, so issue and approve on it too; T0 would expire after the 7-day TTL.
+        built, code = self.issued(now=None)
         store.approve(self.conn, built["package_id"], built["version"], code, {"visa": "Yes, sponsorship needed"}, now=None)
         return built
 
