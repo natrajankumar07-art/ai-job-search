@@ -353,6 +353,52 @@ class AuthenticationTests(unittest.TestCase):
         headers["x-csrf-token"] = self.api.cookies.get("csrf_token")
         self.assertEqual(self.api.post("/api/v1/candidate-profiles", headers=headers, json=profile_data).status_code, 201)
 
+    def test_only_the_configured_website_origin_may_call_with_cookies(self):
+        site, evil = "https://www.example.test", "https://www.example.test.evil.test"
+        api = TestClient(create_app(self.db, authenticator=SessionAuthenticator(), environment="test",
+                                    password_registration=True, web_origin=site), raise_server_exceptions=False)
+        self.assertEqual(api.get("/api/v1/auth/csrf", headers={"origin": site}).status_code, 401)
+        email, _ = self.register()
+        self.activate(self.activation_token)
+        login = api.post("/api/v1/auth/login", headers={"origin": site},
+                         json={"email": email, "password": "synthetic-password-123"})
+        self.assertEqual(login.headers["access-control-allow-origin"], site)
+        self.assertTrue(all("samesite=lax" in c.lower() for c in login.headers.get_list("set-cookie")))
+        answer = api.get("/api/v1/auth/csrf", headers={"origin": site})
+        self.assertEqual(answer.headers["cache-control"], "no-store")
+        token = answer.json()["csrf_token"]
+        self.assertEqual(token, api.cookies.get("csrf_token"))
+        self.assertNotIn("access-control-allow-origin", api.get("/api/v1/auth/csrf", headers={"origin": evil}).headers)
+        org = {"x-organization-id": str(self.user_org(email)["org_id"])}
+        run = lambda origin, csrf: api.post("/api/v1/agent/runs", json={"goal": "AI roles in Dubai"}, headers={
+            **org, "origin": origin, "x-csrf-token": csrf})
+        self.assertEqual(run(site, token).status_code, 200)
+        refused = run(site, "wrong")
+        self.assertEqual((refused.status_code, refused.headers["access-control-allow-origin"]), (403, site))
+        for origin in (evil, "http://www.example.test", "null", ""):
+            self.assertEqual(run(origin, token).status_code, 403, origin)
+        preflight = lambda origin: api.options("/api/v1/agent/runs", headers={
+            "origin": origin, "access-control-request-method": "POST",
+            "access-control-request-headers": "content-type,x-csrf-token,x-organization-id"})
+        self.assertEqual(preflight(site).status_code, 200)
+        self.assertEqual(preflight(evil).status_code, 400)
+        # Not configured: the website origin is refused like any other.
+        self.api.cookies.update(api.cookies)
+        plain = self.api.post("/api/v1/agent/runs", json={}, headers={**org, "origin": site, "x-csrf-token": token})
+        self.assertEqual(plain.status_code, 403)
+        self.assertNotIn("access-control-allow-origin", plain.headers)
+        self.assertEqual(api.post("/api/v1/auth/logout", headers={"origin": site, "x-csrf-token": token}).status_code, 200)
+
+    def test_website_origin_must_be_one_exact_https_origin(self):
+        from backend.api.auth import trusted_web_origin
+        self.assertIsNone(trusted_web_origin("", "production"))
+        self.assertEqual(trusted_web_origin("https://www.example.test", "production"), "https://www.example.test")
+        self.assertEqual(trusted_web_origin("http://localhost:4321", "development"), "http://localhost:4321")
+        for bad in ("*", "https://*.example.test", "https://a.test,https://b.test", "https://a.test/", "https://u@a.test",
+                    "null", "http://www.example.test"):
+            with self.assertRaises(AuthConfigError, msg=bad):
+                trusted_web_origin(bad, "production")
+
     def test_expired_session_cookie_does_not_block_login_but_still_requires_csrf(self):
         email, _ = self.register()
         self.activate(self.activation_token)

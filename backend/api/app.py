@@ -30,6 +30,7 @@ from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, RedirectResponse
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.cors import CORSMiddleware
 from starlette.routing import Route
 
 from backend.app import audit, jobs, repositories as repo, services, usage
@@ -41,7 +42,7 @@ from dashboard import agent as job_agent
 from . import schemas
 from .auth import (Authenticator, AuthConfigError, DevHeaderAuthenticator, Principal,
                    OIDCAuthenticator, PostgresLoginLimiter, SessionAuthenticator, hash_password, verify_password,
-                   new_session_token, session_digest, require_csrf)
+                   new_session_token, session_digest, require_csrf, trusted_web_origin)
 
 log = logging.getLogger("backend.api")
 MAX_BODY_BYTES = 1_000_000
@@ -124,7 +125,7 @@ def query_int(request: Request, name: str, default: int, lo: int, hi: int) -> in
 # --- application ----------------------------------------------------------------------
 
 def create_app(db, *, authenticator: Authenticator | None = None, environment: str | None = None,
-               password_registration: bool | None = None) -> Starlette:
+               password_registration: bool | None = None, web_origin: str | None = None) -> Starlette:
     # Resolved once, explicitly: a missing BACKEND_ENV refuses to build the app.
     environment = backend_environment({"BACKEND_ENV": environment} if environment else None)
     production = environment == "production"
@@ -133,6 +134,8 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
     # Password self-registration has no verification email provider yet: never in
     # production, and only with an explicit opt-in elsewhere.
     password_registration = bool(password_registration) and is_local(environment)
+    web_origin = trusted_web_origin(os.environ.get("BACKEND_WEB_ORIGIN") if web_origin is None else web_origin,
+                                    environment)
     login_limiter = PostgresLoginLimiter(db)
     dummy_hash = hash_password("not-a-real-password")
     oidc = authenticator if isinstance(authenticator, OIDCAuthenticator) else None
@@ -207,11 +210,21 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
             organizations = [dict(item) for item in cur.fetchall()]
         return issue_cookies(JSON({"user_id": row["user_id"], "organizations": organizations}), token, csrf)
 
+    async def csrf(request):
+        # A page on the website origin cannot read this host's csrf_token cookie, so it asks
+        # for it. Only same-origin pages and the CORS-approved origin can read the answer.
+        session, token = request.cookies.get("session", ""), request.cookies.get("csrf_token", "")
+        with db.auth() as cur:
+            cur.execute("SELECT auth_session_csrf(%s,%s) AS valid", (session_digest(session), session_digest(token)))
+            if not cur.fetchone()["valid"]:
+                raise ApiError(401, "unauthenticated", "missing or invalid credentials")
+        return JSON({"csrf_token": token}, headers={"Cache-Control": "no-store"})
+
     async def logout(request):
         token = request.cookies.get("session")
         if token:
             try:
-                require_csrf(request)
+                require_csrf(request, web_origin)
             except AuthConfigError:
                 raise ApiError(403, "csrf_failed", "request could not be verified") from None
             with db.auth() as cur:
@@ -777,6 +790,7 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
     routes[2:2] = [Route(f"{v1}/auth/register", register, methods=["POST"]),
                    Route(f"{v1}/auth/login", login, methods=["POST"]),
                    Route(f"{v1}/auth/logout", logout, methods=["POST"]),
+                   Route(f"{v1}/auth/csrf", csrf, methods=["GET"]),
                    Route(f"{v1}/auth/activate", activate, methods=["POST"]),
                    Route(f"{v1}/auth/oidc/start", oidc_start, methods=["GET"]),
                    Route(f"{v1}/auth/oidc/callback", oidc_callback, methods=["GET"])]
@@ -788,7 +802,7 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
     async def cookie_csrf_guard(request, call_next):
         if request.cookies.get("session") and request.method not in {"GET", "HEAD", "OPTIONS"}:
             try:
-                require_csrf(request)
+                require_csrf(request, web_origin)
             except AuthConfigError:
                 return error_response(403, "csrf_failed", "request could not be verified")
             with db.auth() as cur:
@@ -802,6 +816,11 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
         return await call_next(request)
 
     application.add_middleware(BaseHTTPMiddleware, dispatch=cookie_csrf_guard)
+    if web_origin:
+        # Outermost, so refusals also reach the website as readable errors.
+        application.add_middleware(CORSMiddleware, allow_origins=[web_origin], allow_credentials=True,
+                                   allow_methods=["GET", "POST", "PATCH", "DELETE"],
+                                   allow_headers=["Content-Type", "X-CSRF-Token", "X-Organization-Id"])
     return application
 
 

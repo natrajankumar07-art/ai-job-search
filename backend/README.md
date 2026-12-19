@@ -239,6 +239,7 @@ credentials are dropped or redacted.
 |---|---|
 | `GET /health`, `GET /ready` | Liveness; database and migration check (503 when not ready) |
 | `POST /auth/register`, `/auth/activate`, `/auth/login`, `/auth/logout` | Account lifecycle and browser sessions |
+| `GET /auth/csrf` | The caller's own CSRF token, for pages on `BACKEND_WEB_ORIGIN` |
 | `GET /auth/organizations`, `/me` | Active organizations, caller, organization and roles |
 | `GET /platform/admin`; `POST /platform/users/{id}/status` | Platform admin check; activate/deactivate account |
 | `POST /organizations/{org}/members/{user}/role` | Organization admin role assignment |
@@ -353,6 +354,12 @@ the production API or worker runtime connection. Production must set `BACKEND_EN
 (there is no default: a missing or unknown value refuses to start), `APP_DATABASE_URL`,
 `AUTH_DATABASE_URL` (API), `WORKER_DATABASE_URL` (worker) and `BACKEND_RATE_LIMIT_SECRET`
 (at least 32 random characters). Production cookies are always `Secure`.
+
+To let the website call the API from the browser, set `BACKEND_WEB_ORIGIN` to its one exact
+HTTPS origin (for example `https://www.example.com`); unset, only same-origin pages can.
+Session cookies stay `SameSite=Lax`, so the website and the API must share a registrable
+domain (`www.example.com` and `api.example.com`). A `*.b12sites.com` address cannot use them.
+
 Provision credentials for the three login roles outside the migration process;
 migrations intentionally create no credentials. A login can always change its own
 password in PostgreSQL, so production should authenticate runtime logins by client
