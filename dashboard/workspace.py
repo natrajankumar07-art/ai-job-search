@@ -423,6 +423,7 @@ def main(argv=None) -> int:
     from backend.db import ephemeral, migrate  # noqa: PLC0415
     ap = argparse.ArgumentParser(description="Candidate workspace prototype (127.0.0.1 only, synthetic data).")
     ap.add_argument("--port", type=int, default=8770)
+    ap.add_argument("--web-origin", help="one website origin that may call the API with cookies, for local testing of the B12 app")
     args = ap.parse_args(argv)
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # a plain kill must also delete the database
     pg = ephemeral.EphemeralPostgres().start()
@@ -434,7 +435,8 @@ def main(argv=None) -> int:
         conn.close()
         role = lambda name: dsn.replace("user=postgres", f"user=jobsearch_{name}_login")
         db = Database(role("app"), auth_dsn=role("auth"), worker_dsn=role("worker"), verify_logins=True)
-        app = create_workspace(create_app(db, authenticator=SessionAuthenticator(), environment="development"))
+        app = create_workspace(create_app(db, authenticator=SessionAuthenticator(), environment="development",
+                                           web_origin=args.web_origin or ""))
         accounts = seed(db, dsn)
         print(f"\nAI Job Search OS workspace: http://127.0.0.1:{args.port}\nSynthetic accounts for this run only:")
         for name, email, password in accounts:

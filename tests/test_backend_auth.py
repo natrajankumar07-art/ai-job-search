@@ -421,6 +421,30 @@ class AuthenticationTests(unittest.TestCase):
         })
         self.assertEqual(blocked.status_code, 403)
 
+    def test_csrf_endpoint_clears_only_dead_session_cookies(self):
+        """A website on another host cannot clear these cookies, and a revoked session's would block its next sign-in."""
+        email, _ = self.register()
+        self.activate(self.activation_token)
+        site = {"origin": "http://testserver"}
+        sign_in = lambda: self.api.post("/api/v1/auth/login", headers=site,
+                                        json={"email": email, "password": "synthetic-password-123"}).status_code
+        self.assertEqual(sign_in(), 200)
+        live_session = self.api.cookies.get("session", path="/api/v1")
+
+        # A live session with a wrong CSRF cookie is refused, and stays signed in.
+        csrf = self.api.cookies.get("csrf_token", path="/api/v1")
+        mismatch = self.api.get("/api/v1/auth/csrf", headers={"cookie": f"session={live_session}; csrf_token=wrong"})
+        self.assertEqual((mismatch.status_code, mismatch.headers.get_list("set-cookie")), (401, []))
+
+        with self.db.owner() as cur:
+            cur.execute("UPDATE auth_sessions SET revoked_at = now()")
+        self.assertEqual(sign_in(), 403)  # the guard itself is unchanged
+        dead = self.api.get("/api/v1/auth/csrf", headers=site)
+        self.assertEqual(dead.status_code, 401)
+        self.assertEqual([c.split("=")[0] for c in dead.headers.get_list("set-cookie")], ["session", "csrf_token"])
+        self.assertNotIn(csrf, dead.text)
+        self.assertEqual(sign_in(), 200)
+
     def test_rate_limit_storage_failure_fails_closed(self):
         class BrokenDatabase:
             @contextmanager

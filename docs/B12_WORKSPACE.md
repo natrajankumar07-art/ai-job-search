@@ -1,0 +1,63 @@
+# B12 workspace: architecture and status
+
+The candidate-facing product is the `/app/` page of the existing B12 site. `b12/src/` is the tracked copy of the files
+that make it up; B12 hosts and builds them. It is not a second frontend.
+
+## What lives where
+
+| Part | Where | Why |
+|---|---|---|
+| Pages, forms, layout, the API client | B12 (Astro and React) | B12 serves static pages and browser code |
+| Accounts, sessions, tenants, data, audit, jobs, matching, AI evaluation | Python API and PostgreSQL in `backend/` | B12 cannot run Python or host this database |
+| Scores, exclusions, permissions | API only | The page shows what the API returns and decides nothing |
+
+## Connection
+
+- `PUBLIC_API_BASE` holds the API address. While it is empty, the page says it is not connected and makes no requests.
+- The session cookie is HttpOnly and `SameSite=Lax`, so the site and the API need one registrable domain, such as
+  `www.example.com` and `api.example.com`. A `*.b12sites.com` address cannot sign in. Weakening the cookie is not an option.
+- The API accepts one exact origin, `BACKEND_WEB_ORIGIN`. There is no wildcard CORS.
+- Sign-in sends no CSRF token, because none exists before a session. Every later POST and PATCH does.
+
+## Endpoints added for it
+
+| Endpoint | Purpose |
+|---|---|
+| `GET /capabilities` | Job boards available, and whether AI evaluation is switched on (`BACKEND_AI_EVALUATION=1`) |
+| `GET`, `POST /discovery/runs` | Search history; search up to 5 employer boards and store up to 20 postings |
+| `GET /matches` | Stored postings ranked against the caller's own profile, with evidence and exclusions |
+| `GET /dashboard` | Counts, profile completeness and follow-ups, all from stored rows |
+
+## Ranking
+
+1. Deal-breakers run first, in code (`backend/app/matching.py`). An excluded job gets no score.
+2. The match score counts words the posting and the profile share. It uses no AI and shows its evidence.
+3. The AI evaluation is the existing `evaluate_fit` task, run by the worker. Its score is shown separately and never
+   changes an exclusion.
+
+Discovery uses Greenhouse's public Job Board API: no key, no login, no cost. The host and the list of employers are fixed
+in `backend/app/discovery.py`, so a caller cannot make the server fetch an address of their choice.
+
+## Ideas taken from other projects
+
+Read for ideas only; no code was copied. Both are MIT licensed.
+
+| Idea | Seen in | Problem it solves | Here | Needed for the MVP |
+|---|---|---|---|---|
+| Evidence beside every claim | REA: results carry their evidence and limits | Scores nobody can check | Each matched skill quotes the posting; unread parts are named | Yes, done |
+| Observed, inferred and unknown kept apart | REA's method | Guesses shown as facts | Unstated years are left out of the score; unchecked deal-breakers are listed | Yes, done |
+| Gates before scoring | ai-job-search `/rank`, `/apply` | High scores on impossible jobs | Deal-breakers run first | Yes, done |
+| Draft, review, revise | ai-job-search `/apply` | Weak first drafts | Not in the web product yet; works in Claude Code | Next |
+
+## Not built in the web product
+
+CV file upload and extraction, CV and cover-letter drafting, ATS checks, interview preparation, rejecting a live job,
+email reminders. The Claude Code commands still do most of these locally.
+
+Members of one organization can read and edit each other's candidate profiles through the API. Each registered user
+gets their own organization, so this matters only once people share one. Decide the rule before offering shared workspaces.
+
+## Run it locally
+
+`python3 dashboard/workspace.py --web-origin http://127.0.0.1:4321` starts the API with synthetic accounts and a throwaway
+database. Build `b12/src` with Vite, React 19 and Tailwind 4, `PUBLIC_API_BASE=http://127.0.0.1:8770`, on port 4321.

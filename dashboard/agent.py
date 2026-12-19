@@ -253,7 +253,10 @@ def _contains(hay: list[str], needle: list[str], same=lambda a, b: a == b) -> bo
 
 
 def _same_word(a: str, b: str) -> bool:
-    """Plural and -ing forms are equal; a longer stem also matches its extensions (consulting, consultant)."""
+    """Plural and -ing forms are equal; a longer stem also matches its extensions (consulting, consultant).
+    An account is a customer, accounting is a profession: those two never match."""
+    if (a in ("account", "accounts")) != (b in ("account", "accounts")):
+        return False
     a, b = (re.sub(r"(ing|s)$", "", w) if len(w) > 4 else w for w in (a, b))
     return a == b or (len(b) >= 6 and a.startswith(b))
 

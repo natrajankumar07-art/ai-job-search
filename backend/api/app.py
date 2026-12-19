@@ -26,6 +26,7 @@ import uuid
 
 from pydantic import ValidationError
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, RedirectResponse
@@ -33,7 +34,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.routing import Route
 
-from backend.app import audit, jobs, repositories as repo, services, usage
+from backend.app import audit, discovery, jobs, matching, repositories as repo, services, usage
 from backend.app.db import SessionGrant, TenantRequired
 from backend.app.environment import backend_environment, is_local
 from backend.db.migrate import head_version
@@ -46,6 +47,7 @@ from .auth import (Authenticator, AuthConfigError, DevHeaderAuthenticator, Princ
 
 log = logging.getLogger("backend.api")
 MAX_BODY_BYTES = 1_000_000
+DISCOVERY_PAUSE = 10  # seconds between an organization's discovery runs
 
 
 # --- responses ------------------------------------------------------------------------
@@ -125,7 +127,8 @@ def query_int(request: Request, name: str, default: int, lo: int, hi: int) -> in
 # --- application ----------------------------------------------------------------------
 
 def create_app(db, *, authenticator: Authenticator | None = None, environment: str | None = None,
-               password_registration: bool | None = None, web_origin: str | None = None) -> Starlette:
+               password_registration: bool | None = None, web_origin: str | None = None,
+               ai_evaluation: bool | None = None, fetch_json=discovery.fetch_json) -> Starlette:
     # Resolved once, explicitly: a missing BACKEND_ENV refuses to build the app.
     environment = backend_environment({"BACKEND_ENV": environment} if environment else None)
     production = environment == "production"
@@ -134,6 +137,9 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
     # Password self-registration has no verification email provider yet: never in
     # production, and only with an explicit opt-in elsewhere.
     password_registration = bool(password_registration) and is_local(environment)
+    # Only says whether a worker with a model provider is expected to be running; it starts nothing.
+    if ai_evaluation is None:
+        ai_evaluation = os.environ.get("BACKEND_AI_EVALUATION") == "1"
     web_origin = trusted_web_origin(os.environ.get("BACKEND_WEB_ORIGIN") if web_origin is None else web_origin,
                                     environment)
     login_limiter = PostgresLoginLimiter(db)
@@ -216,8 +222,18 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
         session, token = request.cookies.get("session", ""), request.cookies.get("csrf_token", "")
         with db.auth() as cur:
             cur.execute("SELECT auth_session_csrf(%s,%s) AS valid", (session_digest(session), session_digest(token)))
-            if not cur.fetchone()["valid"]:
-                raise ApiError(401, "unauthenticated", "missing or invalid credentials")
+            valid = cur.fetchone()["valid"]
+        if not valid:
+            # The website cannot read or clear these cookies itself. Left in place, those of a revoked session
+            # would make the CSRF guard refuse the next sign-in. A live session's cookies are never touched.
+            response = error_response(401, "unauthenticated", "missing or invalid credentials")
+            with db.auth() as cur:
+                cur.execute("SELECT auth_session_user(%s) AS user_id", (session_digest(session),))
+                live = cur.fetchone()["user_id"]
+            if session and not live:
+                response.delete_cookie("session", path="/api/v1")
+                response.delete_cookie("csrf_token", path="/api/v1")
+            return response
         return JSON({"csrf_token": token}, headers={"Cache-Control": "no-store"})
 
     async def logout(request):
@@ -714,6 +730,73 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
                      "activity": [dict(zip(("step", "tool", "input", "output"), row)) for row in run["log"]],
                      "results": [{**r, "explanation": job_agent.explain(r)} for r in run["results"]]})
 
+    # live discovery and matching -----------------------------------------------------
+    async def capabilities(request):
+        reader(request, {"candidate", "recruiter", "organization_admin"})
+        return JSON({"ai_evaluation": bool(ai_evaluation), "submits_applications": False,
+                     "boards": [{"id": k, "name": v} for k, v in discovery.BOARDS.items()],
+                     "max_boards": discovery.MAX_BOARDS})
+
+    async def discovery_runs(request):
+        roles = {"candidate", "recruiter", "organization_admin"}
+        if request.method == "GET":
+            p = reader(request, roles)
+            with db.tenant(p.org_id, p.tenant_grant) as cur:
+                return JSON({"items": repo.list_discovery_runs(cur)})
+        p = writer(request, roles)
+        data = await body(request, schemas.DiscoveryRun)
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
+            last = repo.list_discovery_runs(cur, 1)
+        if last and (dt.datetime.now(dt.timezone.utc) - last[0]["created_at"]).total_seconds() < DISCOVERY_PAUSE:
+            raise ApiError(429, "too_many_requests", "wait a few seconds before searching the job boards again")
+        # No transaction is open while the boards answer.
+        found = await run_in_threadpool(discovery.discover, data.boards, data.titles, data.locations, fetch=fetch_json)
+        new = known = skipped = 0
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
+            sources = {}
+            for x in found["postings"]:
+                if repo.find_posting_by_url(cur, x["url"]):
+                    known += 1
+                    continue
+                if x["board"] not in sources:
+                    sources[x["board"]] = repo.ensure_feed_source(
+                        cur, f"{x['company']} (Greenhouse job board)", f"https://boards.greenhouse.io/{x['board']}")["id"]
+                try:
+                    _, created = services.ingest_posting(
+                        cur, p.org_id, raw_text=x["text"], title=x["title"], company=x["company"], location=x["location"],
+                        url=x["url"], source_id=sources[x["board"]], posted_at=x["posted_at"], actor_user_id=p.user_id)
+                except services.ServiceError:  # no readable text: nothing to store
+                    skipped += 1
+                    continue
+                new, known = new + created, known + (not created)
+            summary = {"boards": len(data.boards), "matched": found["matched"], "new": new, "known": known, "skipped": skipped}
+            audit.append(cur, p.org_id, "discovery.completed", actor_kind="user", actor_user_id=p.user_id, details=summary)
+        return JSON({**summary, "fetched": len(found["postings"]), "limit": discovery.MAX_RESULTS, "boards": found["boards"]},
+                    status_code=201)
+
+    async def matches(request):
+        p = reader(request, {"candidate", "organization_admin"})
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
+            row, _ = own_profile(cur, p)
+            rows = repo.list_open_postings_with_text(cur)
+        items = [matching.match(row["data"], x) for x in rows]
+        items.sort(key=lambda x: (x["score"] is None, -(x["score"] or 0)))
+        return JSON({"items": items, "method": matching.METHOD, "llm_used": False,
+                     "profile": {**{k: row[k] for k in ("id", "display_name", "is_synthetic")},
+                                 **{k: matching.names(row["data"], k) for k in ("target_roles", "locations")}}})
+
+    async def dashboard(request):
+        p = reader(request, {"candidate", "organization_admin"})
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
+            out = repo.pipeline_summary(cur)
+            row = repo.get_own_profile(cur, p.user_id)
+        data = row["data"] if row else {}
+        wanted = ("headline", "summary", "years", "skills", "experience", "education", "target_roles", "locations",
+                  "employment_types", "work_authorization", "deal_breakers")
+        missing = [k for k in wanted if data.get(k) in (None, "", [], {})]
+        return JSON({**out, "profile": {"exists": row is not None, "missing": missing,
+                                        "complete_percent": round(100 * (len(wanted) - len(missing)) / len(wanted))}})
+
     async def agent_decisions(request):
         roles = {"candidate", "organization_admin"}
         if request.method == "POST":
@@ -773,6 +856,10 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
         Route(f"{v1}/jobs/{{job_id}}", job, methods=["GET"]),
         Route(f"{v1}/usage", usage_summary, methods=["GET"]),
         Route(f"{v1}/usage/{{usage_id}}/reconcile", usage_reconcile, methods=["POST"]),
+        Route(f"{v1}/capabilities", capabilities, methods=["GET"]),
+        Route(f"{v1}/dashboard", dashboard, methods=["GET"]),
+        Route(f"{v1}/discovery/runs", discovery_runs, methods=["GET", "POST"]),
+        Route(f"{v1}/matches", matches, methods=["GET"]),
         Route(f"{v1}/agent/runs", agent_runs, methods=["POST"]),
         Route(f"{v1}/agent/decisions", agent_decisions, methods=["GET", "POST"]),
         Route(f"{v1}/audit-events", audit_events, methods=["GET"]),

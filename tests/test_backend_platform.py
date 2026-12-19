@@ -257,7 +257,8 @@ class MigrationTests(unittest.TestCase):
             conn.commit()
             self.assertEqual(migrate.migrate(conn), ["0006_tenant_context_integrity", "0007_bound_tenant_capabilities",
                                                     "0008_runtime_login_hardening",
-                                                    "0009_job_update_and_signal_limits"])
+                                                    "0009_job_update_and_signal_limits",
+                                                   "0010_posting_dates"])
         finally:
             if conn is not None:
                 # Keep cluster-wide roles safe even if an assertion fails.

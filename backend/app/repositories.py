@@ -19,7 +19,7 @@ ORG = "app_current_org()"
 PROFILE_COLS = "id, display_name, data, is_synthetic, created_by, created_at, updated_at"
 RESUME_COLS = "id, profile_id, filename, media_type, byte_size, sha256, storage_key, status, created_at"
 SOURCE_COLS = "id, kind, name, base_url, enabled, created_at"
-POSTING_COLS = ("id, source_id, title, company, location, url, content_sha256, guard_verdict, "
+POSTING_COLS = ("id, source_id, title, company, location, url, posted_at, content_sha256, guard_verdict, "
                 "guard_needs_review, guard_findings, status, created_at")
 EVAL_COLS = ("id, profile_id, posting_id, job_id, status, prompt_version, requested_model, served_by, "
              "fallback_used, scored, overall, band, gates, scores, result, request_sha256, request_id, error, "
@@ -139,13 +139,14 @@ def find_posting_by_hash(cur, sha: str) -> dict | None:
 
 def create_posting(cur, *, title: str, company: str, location: str | None, url: str | None, source_id,
                    cleaned_text: str, guard_verdict: str, guard_needs_review: bool, guard_findings: dict,
-                   created_by) -> dict:
+                   created_by, posted_at=None) -> dict:
     cur.execute(f"""INSERT INTO job_postings (org_id, source_id, title, company, location, url, cleaned_text,
-                        content_sha256, guard_verdict, guard_needs_review, guard_findings, created_by)
-                    VALUES ({ORG}, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s)
+                        content_sha256, guard_verdict, guard_needs_review, guard_findings, created_by,
+                        posted_at)
+                    VALUES ({ORG}, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb, %s, %s)
                     RETURNING {POSTING_COLS}""",
                 (source_id, title, company, location, url, cleaned_text, content_hash(cleaned_text),
-                 guard_verdict, guard_needs_review, _jsonb(guard_findings), created_by))
+                 guard_verdict, guard_needs_review, _jsonb(guard_findings), created_by, posted_at))
     return cur.fetchone()
 
 
@@ -153,6 +154,17 @@ def get_posting(cur, posting_id, *, with_text: bool = False) -> dict | None:
     cols = POSTING_COLS + (", cleaned_text" if with_text else "")
     cur.execute(f"SELECT {cols} FROM job_postings WHERE org_id = {ORG} AND id = %s", (posting_id,))
     return cur.fetchone()
+
+
+def find_posting_by_url(cur, url: str) -> dict | None:
+    cur.execute(f"SELECT {POSTING_COLS} FROM job_postings WHERE org_id = {ORG} AND url = %s LIMIT 1", (url,))
+    return cur.fetchone()
+
+
+def list_open_postings_with_text(cur, limit: int = 200) -> list[dict]:
+    cur.execute(f"""SELECT {POSTING_COLS}, cleaned_text FROM job_postings WHERE org_id = {ORG} AND status = 'open'
+                    ORDER BY created_at DESC, id LIMIT %s""", (limit,))
+    return cur.fetchall()
 
 
 def list_postings(cur, *, limit: int = 50, offset: int = 0) -> list[dict]:
@@ -230,8 +242,10 @@ def list_applications(cur, *, status: str | None = None, limit: int = 50) -> lis
     if status:
         where += " AND status = %s"
         params.append(status)
-    cur.execute(f"SELECT {APP_COLS} FROM applications WHERE {where} ORDER BY updated_at DESC LIMIT %s",
-                (*params, limit))
+    cur.execute(f"""SELECT {", ".join("a." + c for c in APP_COLS.split(", "))}, p.title, p.company, p.url
+                      FROM (SELECT org_id, {APP_COLS} FROM applications WHERE {where} ORDER BY updated_at DESC LIMIT %s) a
+                      JOIN job_postings p ON p.org_id = a.org_id AND p.id = a.posting_id
+                     ORDER BY a.updated_at DESC""", (*params, limit))
     return cur.fetchall()
 
 
@@ -270,6 +284,36 @@ def list_audit_events(cur, *, limit: int = 100, after_seq: int = 0) -> list[dict
                     FROM audit_events WHERE org_id = {ORG} AND seq > %s ORDER BY seq LIMIT %s""",
                 (after_seq, limit))
     return cur.fetchall()
+
+
+def ensure_feed_source(cur, name: str, base_url: str) -> dict:
+    cur.execute(f"""INSERT INTO job_sources (org_id, kind, name, base_url) VALUES ({ORG}, 'feed', %s, %s)
+                    ON CONFLICT (org_id, kind, name) DO UPDATE SET base_url = EXCLUDED.base_url
+                    RETURNING {SOURCE_COLS}""", (name, base_url))
+    return cur.fetchone()
+
+
+def list_discovery_runs(cur, limit: int = 20) -> list[dict]:
+    """Past discovery runs of the organization, newest first, read from the audit chain."""
+    cur.execute("""SELECT seq AS audit_seq, created_at, details FROM audit_events
+                    WHERE org_id = app_current_org() AND action = 'discovery.completed'
+                    ORDER BY seq DESC LIMIT %s""", (limit,))
+    return cur.fetchall()
+
+
+def pipeline_summary(cur) -> dict:
+    """Counts for the dashboard, all from stored rows."""
+    cur.execute(f"""SELECT (SELECT count(*) FROM job_postings WHERE org_id = {ORG}) AS jobs_discovered,
+                           (SELECT count(*) FROM job_evaluations WHERE org_id = {ORG} AND status = 'completed') AS ai_evaluations""")
+    out = dict(cur.fetchone())
+    cur.execute(f"SELECT status, count(*) AS n FROM applications WHERE org_id = {ORG} GROUP BY status")
+    out["applications"] = {r["status"]: r["n"] for r in cur.fetchall()}
+    cur.execute(f"""SELECT a.id, p.title, p.company, a.updated_at FROM applications a
+                      JOIN job_postings p ON p.org_id = a.org_id AND p.id = a.posting_id
+                     WHERE a.org_id = {ORG} AND a.status = 'applied' AND a.updated_at < now() - interval '7 days'
+                     ORDER BY a.updated_at LIMIT 20""")
+    out["follow_ups"] = [dict(r) for r in cur.fetchall()]
+    return out
 
 
 def list_agent_decisions(cur, user_id, limit: int = 200) -> list[dict]:
