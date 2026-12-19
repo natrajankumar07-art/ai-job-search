@@ -11,7 +11,7 @@ from urllib.parse import quote
 
 from dashboard import richtext
 
-NAV = [("/", "Overview"), ("/jobs", "Jobs"), ("/requests", "Requests"), ("/pipeline", "Applications"),
+NAV = [("/", "Overview"), ("/agent", "Agent"), ("/jobs", "Jobs"), ("/requests", "Requests"), ("/pipeline", "Applications"),
        ("/packages", "Approval centre"), ("/audit", "Audit log"), ("/profile", "Profile")]
 REQUEST_LABEL = {"evaluate": "Evaluate fit", "apply": "Draft application", "rank": "Rank new jobs"}
 
@@ -53,6 +53,16 @@ ol.journey li{background:var(--card);border:1px solid var(--line);border-top:4px
 ol.journey small{display:block;font-weight:400;color:var(--muted)}ol.journey .todo{color:var(--muted);font-weight:400}
 ol.journey .done{border-top-color:var(--ok)}ol.journey .current{border-top-color:var(--warn);background:#fdf1dc}
 ol.journey .failed,ol.journey .stopped{border-top-color:var(--bad);background:#fde7e5}
+form.agentform{display:grid;grid-template-columns:2fr 1fr 1fr 1fr auto;gap:10px;align-items:end;background:var(--card);
+border:1px solid var(--line);border-radius:8px;padding:14px;margin:0 0 18px}
+form.agentform label{display:flex;flex-direction:column;font-size:12px;color:var(--muted);gap:4px}
+form.agentform input,form.agentform select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:6px}
+form.agentform button{padding:8px 14px}
+meter{width:70px;vertical-align:middle}.pipe{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}
+.pipe small{display:block;color:var(--muted)}.barrow{display:grid;grid-template-columns:210px 1fr 50px 1fr;gap:10px;
+align-items:center;padding:4px 0}.barrow progress{width:100%}
+@media(max-width:800px){form.agentform{grid-template-columns:1fr}.barrow{grid-template-columns:1fr}
+main{padding:16px}table{display:block;overflow-x:auto}}
 """
 
 STATUS_CLASS = {
