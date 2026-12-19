@@ -11,9 +11,10 @@ Security model (local machine only):
   - a foreign Origin or a cross-site/same-site Sec-Fetch-Site gets 403;
   - the Host header must be 127.0.0.1:<port> or localhost:<port> (blocks DNS
     rebinding from a web page in another tab);
-  - GET and HEAD read. POST is accepted on exactly two paths, both of which
-    only write a request file through tools/request_queue (queue a request,
-    cancel a queued one). A POST must carry the session cookie, an Origin
+  - GET and HEAD read. POST is accepted on exactly three paths: two only write a
+    request file through tools/request_queue (queue a request, cancel a queued
+    one); /agent/decide records a demo decision in memory only (dashboard/agent.py,
+    synthetic data, simulated result, nothing written or sent). A POST must carry the session cookie, an Origin
     header equal to this server's own origin, no cross-site Sec-Fetch-Site,
     a per-session CSRF token, a form content type and a small body. Every
     other method is 405;
@@ -39,13 +40,13 @@ from http import HTTPStatus
 from http.cookies import CookieError, SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, unquote, urlencode, urlsplit
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from dashboard import services, views  # noqa: E402
+from dashboard import agent, agent_views, services, views  # noqa: E402
 
 HOST = "127.0.0.1"
 COOKIE = "jobos_session"
@@ -64,6 +65,7 @@ APPLICATION_ROUTE = re.compile(r"^/pipeline/(app_[0-9a-f]{12})$")
 JOB_ROUTE = re.compile(r"^/jobs/([^/]{1,600})$")
 REQUEST_ROUTE = re.compile(r"^/requests/(req_[0-9a-f]{16})$")
 CANCEL_ROUTE = re.compile(r"^/requests/(req_[0-9a-f]{16})/cancel$")
+AGENT_JOB_ROUTE = re.compile(r"^/agent/job/(j[0-9]{2})$")
 FORM_TYPE = "application/x-www-form-urlencoded"
 BODY_MAX = 4096
 
@@ -104,7 +106,18 @@ class Auth:
         return self.csrf(sid) is not None
 
 
+def _agent_run(query: str) -> dict | None:
+    """Agent inputs come from the query string; a run is recomputed, never stored."""
+    params = {k: v[0] for k, v in parse_qs(query, keep_blank_values=True, max_num_fields=8).items()}
+    goal, q = params.get("goal", "").strip(), params.get("q", "").strip()
+    location, etype = params.get("location", ""), params.get("type", "")
+    if not params:  # a submitted form with every field blank is still a run: no goal, no filters
+        return None
+    return agent.run(goal, q, location, etype)
+
+
 def make_handler(workspace: services.Workspace, auth: Auth, port_ref: list, timeout: float):
+    decisions = agent.Decisions()  # this server run only
     class Handler(BaseHTTPRequestHandler):
         server_version = "JobSearchOS"
         sys_version = ""
@@ -198,6 +211,7 @@ def make_handler(workspace: services.Workspace, auth: Auth, port_ref: list, time
                 return self._send(403, views.forbidden())
             if not self._authorised():
                 return self._send(403, views.forbidden())
+            self._query = parts.query
             self._route(parts.path)
 
         def _refuse(self):
@@ -245,13 +259,19 @@ def make_handler(workspace: services.Workspace, auth: Auth, port_ref: list, time
                 return self._send(403, views.forbidden())
             path = urlsplit(self.path).path
             cancel = CANCEL_ROUTE.match(path)
-            if path != "/requests/new" and not cancel:
+            if path not in ("/requests/new", "/agent/decide") and not cancel:
                 return self._send(404, views.not_found())
             form = self._form()
             if form is None:
                 return self._send(400, "Bad form", "text/plain; charset=utf-8")
             if not hmac.compare_digest(form.get("csrf", "").encode(), csrf.encode()):
                 return self._send(403, views.message("Expired form", "Reload the page and try again.", "/"))
+            if path == "/agent/decide":
+                entry = decisions.record_decision(form.get("job", ""), form.get("decision", ""))
+                if entry is None:
+                    return self._send(409, views.message("Not recorded", "That action is not available.", "/agent"))
+                back = {k: form[k][:agent.MAX_GOAL] for k in ("goal", "q", "location", "type") if form.get(k)} or {"run": "1"}
+                return self._send(303, "", extra={"Location": "/agent?" + urlencode(back) + "#summary"})
             try:
                 if cancel:
                     doc = workspace.cancel(cancel.group(1))
@@ -270,6 +290,12 @@ def make_handler(workspace: services.Workspace, auth: Auth, port_ref: list, time
             if path == "/":
                 return self._send(200, views.overview(ws.pipeline(), ws.packages(), ws.audit(), ws.profile(),
                                                       ws.jobs(), ws.requests()))
+            if path == "/agent":
+                return self._send(200, agent_views.agent_page(_agent_run(self._query), csrf, decisions))
+            m = AGENT_JOB_ROUTE.match(path)
+            if m and agent.job(m.group(1)):
+                run = _agent_run(self._query) or agent.run()
+                return self._send(200, agent_views.job_page(agent.evaluate(agent.job(m.group(1))), run, csrf, decisions))
             if path == "/jobs":
                 return self._send(200, views.jobs(ws.jobs(), csrf))
             if path == "/requests":

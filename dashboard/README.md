@@ -14,6 +14,7 @@ every session. Each run prints a new login link.
 
 | Page | Source |
 |---|---|
+| Agent | Synthetic demo of the goal-to-recommendation agent (`dashboard/agent.py`), see below |
 | Overview | KPIs and recent applications from `tools/report_data.load()`, shortlist and queue counts, packages waiting on you, audit-chain status |
 | Jobs | `job_scraper/seen_jobs.json` through `tools/rank_state` (read-only): the ranked shortlist with its location, language and posting-guard verdicts, deadline and staleness flags, earlier applications at the same company, new and unreachable jobs. Each job has a detail page with the strengths and gaps `/rank` recorded |
 | Requests | The queue in `requests/` (`tools/request_queue.py`): what you asked for, its status, and the result `/process-requests` recorded |
@@ -21,6 +22,31 @@ every session. Each run prints a new login link.
 | Approval centre | `approvals/approvals.db` (read-only); each package re-hashed live with `tools/app_package.verify()`. A package's page is its workspace: the journey from draft to outcome, job facts, fit, strengths, gaps and risks from its `review.json`, document names and types, history, and the exact next action |
 | Audit log | `approval_store.verify_chain()` and the latest event names (event details are not shown) |
 | Profile | Name, location, headline, CV language, languages, target levels, target sectors and deal-breakers from `CLAUDE.md` (contact details and employment status are not shown) |
+
+## Agent (Phase 4 demo): `/agent`
+
+A job-search agent you can watch run, on **synthetic demo data** (`dashboard/agent.py`):
+type a goal, optionally filter by title/company, location and employment type, and the
+agent parses the goal, plans, searches the synthetic job catalogue, evaluates every hit
+against a synthetic candidate profile, ranks them and proposes actions. Each job has an
+evaluation page with matched and missing skills, a score breakdown and a recommended
+next action.
+
+- **Filters come only from the form.** "Any location" and "Any employment type" mean no
+  restriction, even if the goal names a place; a place or type in the goal is a priority
+  that breaks ties between equal scores.
+- **Exclusions in the goal are enforced** ("no sales", "avoid contract", "exclude Riyadh")
+  against title, company, required skills, location and employment type. The execution
+  summary counts what each one removed and lists any exclusion it could not enforce.
+- **Scoring is deterministic and documented** (shown on the page): 55% required skills,
+  15% nice-to-have, 15% experience, 15% location and employment type; Strong match at
+  75+ with at least 75% of required skills, Weak below 50 or under half of them.
+- **No LLM is called.** Explanations are templates built from the scored facts and are
+  labelled so. The governed LLM evaluation lives in the backend (`evaluate_fit`).
+- **Approval is explicit and simulated.** "Approve action" (a guarded POST to
+  `/agent/decide`: session, Origin and CSRF checks like the request queue) records a
+  simulated result in this server's memory. Nothing is written, sent, queued or
+  submitted, and weak matches cannot be approved. Restarting the server clears it.
 
 ## Queued work: the dashboard asks, Claude Code does
 
@@ -62,7 +88,7 @@ file, so the browser can never hand Claude Code a URL or an instruction.
 
 ## What it can and cannot do
 
-- **One narrow write.** The only thing the dashboard writes is a request file
+- **One narrow write.** Apart from the Agent page's in-memory demo decisions, the only thing the dashboard writes is a request file
   under `requests/` (queue one, or cancel a queued one). The approvals
   database is opened in SQLite read-only mode, and `seen_jobs.json`, the
   tracker and `CLAUDE.md` are only read.
