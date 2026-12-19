@@ -14,6 +14,7 @@ sends a message or contacts a job portal.
 
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import decimal
 import hashlib
@@ -34,7 +35,7 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.routing import Route
 
-from backend.app import audit, discovery, jobs, matching, repositories as repo, services, usage
+from backend.app import audit, discovery, jobs, mailer as mail, matching, repositories as repo, services, usage
 from backend.app.db import SessionGrant, TenantRequired
 from backend.app.environment import backend_environment, is_local
 from backend.db.migrate import head_version
@@ -48,6 +49,70 @@ from .auth import (Authenticator, AuthConfigError, DevHeaderAuthenticator, Princ
 log = logging.getLogger("backend.api")
 MAX_BODY_BYTES = 1_000_000
 DISCOVERY_PAUSE = 10  # seconds between an organization's discovery runs
+# Registration throttles, through the same PostgreSQL limiter as login: per address and
+# per client address within an hour, and a daily ceiling for the whole service that keeps
+# the email provider's free quota (Resend: 100 a day) from being exhausted by one sender.
+REGISTER_PER_ACCOUNT = (5, 3600)
+REGISTER_PER_IP = (20, 3600)
+REGISTER_DAILY_DEFAULT = 90
+
+
+def public_base_url(value, environment):
+    """BACKEND_PUBLIC_URL: the API's own origin, used in verification links. One exact
+    scheme://host[:port], HTTPS outside development and test."""
+    from urllib.parse import urlsplit  # noqa: PLC0415
+    value = (value or "").strip().rstrip("/")
+    if not value:
+        return None
+    parsed = urlsplit(value)
+    if (parsed.scheme not in {"http", "https"} or not parsed.hostname or "@" in parsed.netloc
+            or value.lower() != f"{parsed.scheme}://{parsed.netloc}".lower()):
+        raise AuthConfigError("BACKEND_PUBLIC_URL must be one exact origin such as https://api.example.com")
+    if parsed.scheme != "https" and not is_local(environment):
+        raise AuthConfigError("BACKEND_PUBLIC_URL must use https")
+    return value
+
+
+# The page a verification link opens. The token travels in the URL fragment, which
+# browsers never send to a server, so it stays out of access logs and Referer headers;
+# the page posts it to /auth/activate only when the person presses the button, so a mail
+# scanner that opens links activates nothing.
+_VERIFY_STYLE = ("body{font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto;padding:0 1rem;"
+                 "line-height:1.5;color:#1a1a1a}button{font:inherit;padding:.6rem 1.2rem;cursor:pointer}")
+_VERIFY_SCRIPT = (
+    "(function(){var p=new URLSearchParams(location.hash.slice(1)),t=p.get('token'),"
+    "b=document.getElementById('go'),m=document.getElementById('msg');"
+    "history.replaceState(null,'',location.pathname);"
+    "if(!t){m.textContent='This link is incomplete. Open the link from your email again.';b.hidden=true;return;}"
+    "b.addEventListener('click',function(){b.disabled=true;m.textContent='Confirming...';"
+    "var h={'Content-Type':'application/json'},c=document.cookie.match(/(?:^|; )csrf_token=([^;]*)/);"
+    "if(c){h['X-CSRF-Token']=decodeURIComponent(c[1]);}"
+    "fetch('activate',{method:'POST',headers:h,credentials:'same-origin',body:JSON.stringify({token:t})})"
+    ".then(function(r){m.textContent=r.ok?'Your email address is confirmed and your account is active. "
+    "You can sign in now.':'This link is invalid or has expired. Register again with the same address "
+    "to receive a new link.';b.hidden=true;})"
+    ".catch(function(){m.textContent='The service could not be reached. Try again.';b.disabled=false;});});})();")
+_VERIFY_HTML = ("<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+                "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+                "<meta name=\"robots\" content=\"noindex\"><title>Confirm your email</title>"
+                f"<style>{_VERIFY_STYLE}</style></head><body><h1>Confirm your email address</h1>"
+                "<p id=\"msg\">Press the button to activate your account.</p>"
+                "<button id=\"go\" type=\"button\">Confirm my email address</button>"
+                f"<script>{_VERIFY_SCRIPT}</script></body></html>")
+
+
+def _csp_hash(source: str) -> str:
+    return "'sha256-" + base64.b64encode(hashlib.sha256(source.encode("utf-8")).digest()).decode() + "'"
+
+
+VERIFY_HEADERS = {
+    "Content-Security-Policy": (f"default-src 'none'; script-src {_csp_hash(_VERIFY_SCRIPT)}; "
+                                f"style-src {_csp_hash(_VERIFY_STYLE)}; connect-src 'self'; base-uri 'none'; "
+                                "form-action 'none'; frame-ancestors 'none'"),
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+}
 
 
 # --- responses ------------------------------------------------------------------------
@@ -128,21 +193,30 @@ def query_int(request: Request, name: str, default: int, lo: int, hi: int) -> in
 
 def create_app(db, *, authenticator: Authenticator | None = None, environment: str | None = None,
                password_registration: bool | None = None, web_origin: str | None = None,
-               ai_evaluation: bool | None = None, fetch_json=discovery.fetch_json) -> Starlette:
+               ai_evaluation: bool | None = None, fetch_json=discovery.fetch_json,
+               mailer=None, public_url: str | None = None) -> Starlette:
     # Resolved once, explicitly: a missing BACKEND_ENV refuses to build the app.
     environment = backend_environment({"BACKEND_ENV": environment} if environment else None)
     production = environment == "production"
     if password_registration is None:
         password_registration = os.environ.get("BACKEND_PASSWORD_REGISTRATION") == "1"
-    # Password self-registration has no verification email provider yet: never in
-    # production, and only with an explicit opt-in elsewhere.
-    password_registration = bool(password_registration) and is_local(environment)
+    public_url = public_base_url(os.environ.get("BACKEND_PUBLIC_URL") if public_url is None else public_url,
+                                 environment)
+    # Password self-registration needs an explicit opt-in everywhere. Outside development
+    # and test it also needs a configured mailer and the API's public URL, so that every
+    # account is activated only through a link delivered to its own address.
+    password_registration = bool(password_registration) and (
+        is_local(environment) or (mailer is not None and public_url is not None))
+    register_daily = int(os.environ.get("BACKEND_REGISTRATION_DAILY_LIMIT") or REGISTER_DAILY_DEFAULT)
     # Only says whether a worker with a model provider is expected to be running; it starts nothing.
     if ai_evaluation is None:
         ai_evaluation = os.environ.get("BACKEND_AI_EVALUATION") == "1"
     web_origin = trusted_web_origin(os.environ.get("BACKEND_WEB_ORIGIN") if web_origin is None else web_origin,
                                     environment)
     login_limiter = PostgresLoginLimiter(db)
+    account_limiter = PostgresLoginLimiter(db, *REGISTER_PER_ACCOUNT)
+    ip_limiter = PostgresLoginLimiter(db, *REGISTER_PER_IP)
+    daily_limiter = PostgresLoginLimiter(db, register_daily, 86400)
     dummy_hash = hash_password("not-a-real-password")
     oidc = authenticator if isinstance(authenticator, OIDCAuthenticator) else None
 
@@ -152,23 +226,60 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
         response.set_cookie("csrf_token", csrf, httponly=False, secure=secure, samesite="lax", path="/api/v1", max_age=43200)
         return response
 
+    def rate_key(secret: str, label: str) -> str:
+        return hmac.new(secret.encode(), label.encode(), hashlib.sha256).hexdigest()
+
+    def verification_link(token: str) -> str:
+        return f"{public_url}{v1}/auth/verify#token={token}"
+
     async def register(request):
         if not password_registration:
             raise ApiError(503, "registration_unavailable", "password registration requires a configured verification email provider")
         data = await body(request, schemas.Register)
+        email = data.email.strip().lower()
+        client_ip = request.client.host if request.client else "unknown"
+        rate_secret = os.environ.get("BACKEND_RATE_LIMIT_SECRET", "development-only-rate-limit-secret")
+        try:
+            allowed = (account_limiter.allow((rate_key(rate_secret, "register-account:" + email),))
+                       and ip_limiter.allow((rate_key(rate_secret, "register-ip:" + client_ip),))
+                       and daily_limiter.allow((rate_key(rate_secret, "register-daily"),)))
+        except Exception as exc:
+            log.error("registration rate-limit storage failure: %s", type(exc).__name__)
+            raise ApiError(503, "registration_unavailable", "registration is temporarily unavailable") from None
+        if not allowed:
+            raise ApiError(429, "rate_limited", "too many registration attempts; try again later")
+        import psycopg.errors  # noqa: PLC0415
         activation = new_session_token()
         password_hash = hash_password(data.password)
         try:
+            # The account and its link are committed only if the email was accepted for
+            # delivery: a failed send leaves nothing behind, and the address can register again.
             with db.auth() as cur:
                 cur.execute("SELECT auth_register_pending(%s,%s,%s,%s)",
-                            (data.email, data.display_name, password_hash, session_digest(activation)))
-        except Exception as exc:
-            import psycopg2.errors  # noqa: PLC0415
-            if not isinstance(exc, psycopg2.errors.UniqueViolation):
-                raise
-        # Keep status, body and expensive password-hash work identical for new and
-        # duplicate addresses. Never return account ids or local activation tokens.
+                            (email, data.display_name, password_hash, session_digest(activation)))
+                if mailer is not None:
+                    mailer.send(mail.verification_message(email, data.display_name, verification_link(activation)))
+        except psycopg.errors.UniqueViolation:
+            # The address is taken. A never-verified account gets a fresh link (its earlier
+            # links stop working; the password chosen first is kept); an active one gets a
+            # notice. Both send one email, so timing and the answer match a new address.
+            reissue = new_session_token()
+            try:
+                with db.auth() as cur:
+                    cur.execute("SELECT auth_reissue_activation(%s,%s) AS reissued", (email, session_digest(reissue)))
+                    reissued = cur.fetchone()["reissued"]
+                    if mailer is not None:
+                        mailer.send(mail.verification_message(email, None, verification_link(reissue)) if reissued
+                                    else mail.already_registered_message(email))
+            except mail.MailError:
+                raise ApiError(503, "email_unavailable", "the verification email could not be sent; try again later") from None
+        except mail.MailError:
+            raise ApiError(503, "email_unavailable", "the verification email could not be sent; try again later") from None
+        # Same status and body for new and existing addresses. Never return account ids or tokens.
         return JSON({"status": "accepted"}, status_code=202)
+
+    async def verify_page(request):
+        return Response(_VERIFY_HTML, media_type="text/html; charset=utf-8", headers=VERIFY_HEADERS)
 
     async def activate(request):
         data = await body(request, schemas.Activate)
@@ -292,13 +403,13 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
                 or not isinstance(email, str) or "@" not in email):
             raise ApiError(401, "oidc_identity_invalid", "identity response could not be verified")
         token, csrf = new_session_token(), new_session_token()
-        import psycopg2  # noqa: PLC0415
+        import psycopg  # noqa: PLC0415
         try:
             with db.auth() as cur:
                 cur.execute("SELECT user_id FROM auth_oidc_identity(%s,%s,%s,%s)",
                             (oidc.issuer, claims["sub"], email, claims.get("name", "")))
                 user = cur.fetchone()["user_id"]
-        except psycopg2.IntegrityError:
+        except psycopg.IntegrityError:
             user = None  # a concurrent registration of the same address
         if user is None:
             # An address that belongs to another account answers exactly like any other
@@ -883,10 +994,10 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
         return error_response(403, "forbidden", "tenant access could not be verified")
 
     async def on_unexpected(request, exc: Exception):
-        import psycopg2.errors  # noqa: PLC0415
-        if isinstance(exc, psycopg2.errors.UniqueViolation):
+        import psycopg.errors  # noqa: PLC0415
+        if isinstance(exc, psycopg.errors.UniqueViolation):
             return error_response(409, "conflict", "a record with these values already exists")
-        if isinstance(exc, (psycopg2.errors.CheckViolation, psycopg2.errors.ForeignKeyViolation)):
+        if isinstance(exc, (psycopg.errors.CheckViolation, psycopg.errors.ForeignKeyViolation)):
             return error_response(422, "constraint_violation", "the request breaks a data constraint")
         # Log the type only: messages can quote request data.
         log.error("unhandled %s on %s %s", type(exc).__name__, request.method, request.url.path)
@@ -897,6 +1008,7 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
                    Route(f"{v1}/auth/logout", logout, methods=["POST"]),
                    Route(f"{v1}/auth/csrf", csrf, methods=["GET"]),
                    Route(f"{v1}/auth/activate", activate, methods=["POST"]),
+                   Route(f"{v1}/auth/verify", verify_page, methods=["GET"]),
                    Route(f"{v1}/auth/oidc/start", oidc_start, methods=["GET"]),
                    Route(f"{v1}/auth/oidc/callback", oidc_callback, methods=["GET"])]
     application = Starlette(routes=routes, exception_handlers={
@@ -958,24 +1070,33 @@ def _from_environment() -> Starlette:  # pragma: no cover - process entry point
                     authorization_endpoint=required["OIDC_AUTHORIZATION_ENDPOINT"],
                     token_endpoint=required["OIDC_TOKEN_ENDPOINT"], jwks_uri=required["OIDC_JWKS_URI"],
                     metadata_url=os.environ.get("OIDC_METADATA_URL"))
-    elif production:
-        raise RuntimeError("production requires OIDC; development authentication is refused")
+    # Without OIDC_ISSUER (the deployment default) there is no external identity provider:
+    # email/password sign-in with opaque, hashed browser sessions in every environment.
     if not url:
         raise RuntimeError("APP_DATABASE_URL is not set")
     if not auth_url:
         raise RuntimeError("AUTH_DATABASE_URL for the trusted authentication role is not set")
-    if production and os.environ.get("BACKEND_PASSWORD_REGISTRATION") == "1":
-        raise RuntimeError("password registration cannot be enabled in production")
+    try:
+        mailer = mail.mailer_from_environment()
+        public_url = public_base_url(os.environ.get("BACKEND_PUBLIC_URL"), environment)
+    except (mail.MailConfigError, AuthConfigError) as exc:
+        raise RuntimeError(str(exc)) from None
+    if os.environ.get("BACKEND_PASSWORD_REGISTRATION") == "1" and not is_local(environment) \
+            and (mailer is None or public_url is None):
+        # Refuse to start rather than run with registration silently off or, worse, on
+        # without a way to prove address ownership.
+        raise RuntimeError("password registration outside development needs email delivery "
+                           "(EMAIL_PROVIDER, RESEND_API_KEY, EMAIL_FROM) and BACKEND_PUBLIC_URL")
     if production:
         rate_secret = os.environ.get("BACKEND_RATE_LIMIT_SECRET", "")
         if len(rate_secret) < 32:
             raise RuntimeError("BACKEND_RATE_LIMIT_SECRET must contain at least 32 characters in production")
-    if authenticator is None and not production:
+    if authenticator is None:
         authenticator = SessionAuthenticator()
     # Checks both the application and the authentication login (identity, attributes,
-    # memberships) before serving anything.
+    # memberships, and the role settings of BACKEND_DB_PROFILE) before serving anything.
     return create_app(Database(url, auth_dsn=auth_url, verify_logins=True), authenticator=authenticator,
-                      environment=environment)
+                      environment=environment, mailer=mailer, public_url=public_url or "")
 
 
 def __getattr__(name):  # `uvicorn backend.api.app:app` builds the app on first access

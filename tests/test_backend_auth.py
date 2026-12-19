@@ -20,7 +20,8 @@ sys.path.insert(0, str(ROOT))
 
 try:
     import httpx
-    import psycopg2
+    import psycopg
+    import psycopg.errors
     from cryptography.hazmat.primitives.asymmetric import rsa
     from starlette.testclient import TestClient
     from joserfc import jwk, jwt
@@ -30,13 +31,14 @@ try:
     from backend.api.auth import (AuthConfigError, DevHeaderAuthenticator, OIDCAuthenticator, PostgresLoginLimiter,
                                   SessionAuthenticator, hash_password, new_session_token, session_digest, verify_password)
     from backend.app.db import Database
+    from backend.app import mailer as mail
     from backend.app import provisioning
     DEPS = ephemeral.available()
 except ImportError:
     DEPS = False
 
 if not DEPS and os.environ.get("BACKEND_AUTH_TESTS_REQUIRED") == "1":
-    raise RuntimeError("Auth tests require Authlib, argon2-cffi, Starlette, psycopg2 and PostgreSQL binaries")
+    raise RuntimeError("Auth tests require Authlib, argon2-cffi, Starlette, psycopg and PostgreSQL binaries")
 
 
 @unittest.skipUnless(DEPS, "requires authentication dependencies and PostgreSQL binaries")
@@ -46,7 +48,7 @@ class AuthenticationTests(unittest.TestCase):
         cls.pg = ephemeral.EphemeralPostgres().start()
         cls.addClassCleanup(cls.pg.stop)  # also when the rest of the setup fails
         cls.dsn = cls.pg.create_database("auth_test")
-        conn = psycopg2.connect(cls.dsn)
+        conn = psycopg.connect(cls.dsn)
         migrate.migrate(conn)
         conn.close()
         cls.db = Database(cls.dsn.replace("user=postgres", "user=jobsearch_app_login"),
@@ -114,19 +116,19 @@ class AuthenticationTests(unittest.TestCase):
                 ("SELECT * FROM worker_claim_job('forged',60,ARRAY['ingest_posting'])", ()),
             ):
                 cur.execute("SAVEPOINT denied_auth_operation")
-                with self.assertRaises(psycopg2.errors.InsufficientPrivilege):
+                with self.assertRaises(psycopg.errors.InsufficientPrivilege):
                     cur.execute(sql, args)
                     cur.fetchall()
                 cur.execute("ROLLBACK TO SAVEPOINT denied_auth_operation")
                 cur.execute("RELEASE SAVEPOINT denied_auth_operation")
             cur.execute("SAVEPOINT denied_auth_operation")
-            with self.assertRaises(psycopg2.errors.InsufficientPrivilege):
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege):
                 cur.execute("INSERT INTO organization_members(org_id,user_id,role,app_role) VALUES(%s,%s,'owner','candidate')",
                             (uuid.uuid4(), user_id))
             cur.execute("ROLLBACK TO SAVEPOINT denied_auth_operation")
             cur.execute("RELEASE SAVEPOINT denied_auth_operation")
             cur.execute("SAVEPOINT denied_auth_operation")
-            with self.assertRaises(psycopg2.errors.InsufficientPrivilege):
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege):
                 cur.execute("SET ROLE jobsearch_auth_login")
             cur.execute("ROLLBACK TO SAVEPOINT denied_auth_operation")
         with self.db.owner() as cur:
@@ -167,13 +169,13 @@ class AuthenticationTests(unittest.TestCase):
             cur.execute("SELECT count(*) AS n FROM candidate_profiles WHERE id=%s", (row_b,))
             self.assertEqual(cur.fetchone()["n"], 0)
             cur.execute("SAVEPOINT denied_context_issue")
-            with self.assertRaises(psycopg2.errors.InsufficientPrivilege):
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege):
                 cur.execute("SELECT auth_issue_tenant_context(%s,%s,pg_backend_pid(),pg_current_xact_id())",
                             (session_hash, org_b))
             cur.execute("ROLLBACK TO SAVEPOINT denied_context_issue")
             cur.execute("RELEASE SAVEPOINT denied_context_issue")
             cur.execute("SAVEPOINT denied_context_read")
-            with self.assertRaises(psycopg2.errors.InsufficientPrivilege):
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege):
                 cur.execute("SELECT * FROM auth_tenant_contexts")
             cur.execute("ROLLBACK TO SAVEPOINT denied_context_read")
         # A user's session never yields another organization, whatever grant is presented.
@@ -210,7 +212,7 @@ class AuthenticationTests(unittest.TestCase):
             cur.execute("SELECT session_user AS login,current_user AS effective")
             self.assertEqual(cur.fetchone(), {"login": "jobsearch_app_login", "effective": "jobsearch_app_login"})
             cur.execute("SAVEPOINT reset_role_no_privileges")
-            with self.assertRaises(psycopg2.errors.InsufficientPrivilege):
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege):
                 cur.execute("SELECT count(*) FROM candidate_profiles")
             cur.execute("ROLLBACK TO SAVEPOINT reset_role_no_privileges")
 
@@ -528,11 +530,14 @@ class AuthenticationTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 api_module._from_environment()
 
-    def test_production_oidc_configuration_is_required_but_does_not_call_provider(self):
-        with patch.dict(os.environ, {"BACKEND_ENV": "production", "BACKEND_RATE_LIMIT_SECRET": "x" * 40,
-                                     "DATABASE_URL": "unused"}, clear=True):
-            with self.assertRaisesRegex(RuntimeError, "requires OIDC"):
-                api_module._from_environment()
+    def test_production_needs_no_identity_provider_and_oidc_stays_optional(self):
+        # Email/password is the production sign-in: no OIDC variable is needed, the OIDC
+        # routes answer 404, and development header authentication is still refused.
+        env = {"BACKEND_ENV": "production", "BACKEND_RATE_LIMIT_SECRET": "x" * 40,
+               "APP_DATABASE_URL": "unused-app", "AUTH_DATABASE_URL": "unused-auth"}
+        with patch.dict(os.environ, env, clear=True), patch("backend.app.db.Database", return_value=object()):
+            plain = api_module._from_environment()
+        self.assertEqual(TestClient(plain).get("/api/v1/auth/oidc/start").status_code, 404)
         env = {"BACKEND_ENV": "production", "BACKEND_RATE_LIMIT_SECRET": "x" * 40,
                "DATABASE_URL": "unused", "OIDC_ISSUER": "https://mock-idp.example.test",
                "OIDC_CLIENT_ID": "synthetic-client", "OIDC_CLIENT_SECRET": "synthetic-secret",
@@ -660,6 +665,198 @@ class AuthenticationTests(unittest.TestCase):
         self.assertEqual(callback_with_claims().status_code, 401)
         import anyio
         anyio.run(client.aclose)
+
+
+class FakeMailer:
+    """Records messages instead of sending them; can be told to fail."""
+
+    def __init__(self):
+        self.sent, self.fail = [], False
+
+    def send(self, message):
+        if self.fail:
+            raise mail.MailError("email delivery failed")
+        self.sent.append(message)
+
+    def link_token(self, message) -> str:
+        marker = "https://api.example.test/api/v1/auth/verify#token="
+        line = next(x for x in message.text.splitlines() if x.startswith(marker))
+        return line[len(marker):]
+
+
+@unittest.skipUnless(DEPS, "requires authentication dependencies and PostgreSQL binaries")
+class VerifiedRegistrationTests(unittest.TestCase):
+    """Production email/password registration: an account is activated only through a link
+    delivered to its own address."""
+
+    PASSWORD = "synthetic-password-123"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.pg = ephemeral.EphemeralPostgres().start()
+        cls.addClassCleanup(cls.pg.stop)
+        cls.dsn = cls.pg.create_database("verified_registration")
+        conn = psycopg.connect(cls.dsn)
+        migrate.migrate(conn)
+        conn.close()
+        cls.db = Database(cls.dsn.replace("user=postgres", "user=jobsearch_app_login"),
+                          auth_dsn=cls.dsn.replace("user=postgres", "user=jobsearch_auth_login"),
+                          owner_dsn=cls.dsn, maxconn=8, verify_logins=True)
+        cls.addClassCleanup(cls.db.close)
+
+    def setUp(self):
+        with self.db.owner() as cur:
+            cur.execute("DELETE FROM auth_login_attempts")
+        self.mailer = FakeMailer()
+        self.api = self.client()
+
+    def client(self, **kwargs):
+        app = create_app(self.db, authenticator=SessionAuthenticator(), environment="production",
+                         password_registration=True, mailer=self.mailer,
+                         public_url="https://api.example.test", **kwargs)
+        return TestClient(app, raise_server_exceptions=False)
+
+    def register(self, email, password=None, name="Synthetic Person"):
+        return self.api.post("/api/v1/auth/register", json={
+            "email": email, "display_name": name, "password": password or self.PASSWORD})
+
+    def login(self, email, password=None):
+        return self.api.post("/api/v1/auth/login", json={"email": email, "password": password or self.PASSWORD})
+
+    def count_users(self, email):
+        with self.db.owner() as cur:
+            cur.execute("SELECT count(*) AS n FROM users WHERE email=%s", (email.lower(),))
+            return cur.fetchone()["n"]
+
+    def test_register_verify_by_email_then_sign_in(self):
+        email = f"Person.{uuid.uuid4().hex[:8]}@Gmail.com"
+        response = self.register(email)
+        self.assertEqual((response.status_code, response.json()), (202, {"status": "accepted"}))
+        self.assertEqual(len(self.mailer.sent), 1)
+        message = self.mailer.sent[0]
+        self.assertEqual(message.to, email.lower())
+        token = self.mailer.link_token(message)
+        self.assertNotIn(token, response.text)
+        self.assertEqual(self.login(email).status_code, 401)  # not before the address is confirmed
+
+        page = self.api.get("/api/v1/auth/verify")
+        self.assertEqual(page.status_code, 200)
+        self.assertIn("text/html", page.headers["content-type"])
+        csp = page.headers["content-security-policy"]
+        self.assertIn("default-src 'none'", csp)
+        self.assertIn("script-src 'sha256-", csp)
+        self.assertNotIn("unsafe-inline", csp)
+        self.assertEqual(page.headers["referrer-policy"], "no-referrer")
+        self.assertEqual(page.headers["cache-control"], "no-store")
+
+        activated = self.api.post("/api/v1/auth/activate", json={"token": token})
+        self.assertEqual(activated.status_code, 200, activated.text)
+        self.assertEqual(self.api.post("/api/v1/auth/activate", json={"token": token}).status_code, 400)
+        signed_in = self.login(email)
+        self.assertEqual(signed_in.status_code, 200, signed_in.text)
+        orgs = signed_in.json()["organizations"]
+        self.assertEqual([(o["membership_role"], o["application_role"]) for o in orgs], [("owner", "candidate")])
+        cookies = signed_in.headers.get_list("set-cookie")
+        self.assertTrue(all("secure" in c.lower() for c in cookies))
+        self.assertTrue(any(c.startswith("session=") and "httponly" in c.lower() for c in cookies))
+
+    def test_existing_addresses_get_the_same_answer_and_one_email(self):
+        email = f"existing-{uuid.uuid4().hex[:8]}@example.test"
+        first = self.register(email)
+        first_token = self.mailer.link_token(self.mailer.sent[-1])
+        # Registering again before verifying: a new link, the first link dies, the first password stays.
+        again = self.register(email.upper(), password="a-different-password-456", name="Someone Else")
+        self.assertEqual((again.status_code, again.json()), (first.status_code, first.json()))
+        self.assertEqual(len(self.mailer.sent), 2)
+        second_token = self.mailer.link_token(self.mailer.sent[-1])
+        self.assertNotEqual(first_token, second_token)
+        self.assertEqual(self.api.post("/api/v1/auth/activate", json={"token": first_token}).status_code, 400)
+        self.assertEqual(self.api.post("/api/v1/auth/activate", json={"token": second_token}).status_code, 200)
+        self.assertEqual(self.login(email, "a-different-password-456").status_code, 401)
+        self.assertEqual(self.login(email).status_code, 200)
+        # Registering an active address: same answer, a notice, no link, nothing changed.
+        third = self.register(email, password="yet-another-password-789")
+        self.assertEqual((third.status_code, third.json()), (first.status_code, first.json()))
+        notice = self.mailer.sent[-1]
+        self.assertEqual(len(self.mailer.sent), 3)
+        self.assertNotIn("#token=", notice.text)
+        self.assertIn("already has an active account", notice.text)
+        self.assertEqual(self.count_users(email), 1)
+        self.assertEqual(self.login(email).status_code, 200)
+
+    def test_failed_delivery_leaves_no_account_behind(self):
+        email = f"undelivered-{uuid.uuid4().hex[:8]}@example.test"
+        self.mailer.fail = True
+        refused = self.register(email)
+        self.assertEqual((refused.status_code, refused.json()["error"]["code"]), (503, "email_unavailable"))
+        self.assertEqual(self.count_users(email), 0)
+        self.mailer.fail = False
+        self.assertEqual(self.register(email).status_code, 202)
+        self.assertEqual(self.count_users(email), 1)
+
+    def test_registration_is_throttled_per_address_and_per_day(self):
+        email = f"busy-{uuid.uuid4().hex[:8]}@example.test"
+        codes = [self.register(email).status_code for _ in range(6)]
+        self.assertEqual(codes, [202] * 5 + [429])
+        self.assertEqual(len(self.mailer.sent), 5)
+        with self.db.owner() as cur:
+            cur.execute("DELETE FROM auth_login_attempts")
+        with patch.dict(os.environ, {"BACKEND_REGISTRATION_DAILY_LIMIT": "2"}):
+            api = self.client()
+        codes = [api.post("/api/v1/auth/register", json={"email": f"d{i}-{uuid.uuid4().hex[:6]}@example.test",
+                 "display_name": "Synthetic", "password": self.PASSWORD}).status_code for i in range(3)]
+        self.assertEqual(codes, [202, 202, 429])
+
+    def test_production_registration_needs_email_delivery_and_a_public_url(self):
+        body = {"email": f"off-{uuid.uuid4().hex[:8]}@example.test", "display_name": "S", "password": self.PASSWORD}
+        for kwargs in ({"mailer": None, "public_url": "https://api.example.test"},
+                       {"mailer": self.mailer, "public_url": ""}):
+            with self.subTest(kwargs=sorted(k for k, v in kwargs.items() if v)):
+                app = create_app(self.db, authenticator=SessionAuthenticator(), environment="production",
+                                 password_registration=True, **kwargs)
+                response = TestClient(app, raise_server_exceptions=False).post("/api/v1/auth/register", json=body)
+                self.assertEqual(response.status_code, 503)
+        base = {"BACKEND_ENV": "production", "BACKEND_RATE_LIMIT_SECRET": "x" * 40, "BACKEND_PASSWORD_REGISTRATION": "1",
+                "APP_DATABASE_URL": "unused", "AUTH_DATABASE_URL": "unused"}
+        email_env = {"EMAIL_PROVIDER": "resend", "RESEND_API_KEY": "re_synthetic", "EMAIL_FROM": "AI Job Search <no-reply@example.test>"}
+        cases = (({}, "needs email delivery"),
+                 ({**email_env}, "needs email delivery"),  # no BACKEND_PUBLIC_URL
+                 ({"EMAIL_PROVIDER": "resend"}, "incomplete email configuration"),
+                 ({**email_env, "BACKEND_PUBLIC_URL": "http://api.example.test"}, "must use https"),
+                 ({**email_env, "EMAIL_PROVIDER": "smtp", "BACKEND_PUBLIC_URL": "https://api.example.test"}, "EMAIL_PROVIDER"))
+        for extra, error in cases:
+            with self.subTest(error=error, keys=sorted(extra)), patch.dict(os.environ, {**base, **extra}, clear=True), \
+                    patch("backend.app.db.Database", return_value=object()):
+                with self.assertRaisesRegex(RuntimeError, error):
+                    api_module._from_environment()
+        with patch.dict(os.environ, {**base, **email_env, "BACKEND_PUBLIC_URL": "https://api.example.test"}, clear=True), \
+                patch("backend.app.db.Database", return_value=object()):
+            self.assertTrue(any(r.path == "/api/v1/auth/verify" for r in api_module._from_environment().routes))
+
+    def test_resend_adapter_sends_only_what_it_must_and_reveals_nothing(self):
+        calls = []
+        mailer = mail.ResendMailer("re_synthetic_key", "AI Job Search <no-reply@example.test>",
+                                   post=lambda url, payload, headers: calls.append((url, payload, headers)) or 200)
+        message = mail.verification_message("someone@example.test", "<b>Name</b>", "https://api.example.test/x#token=t")
+        mailer.send(message)
+        url, payload, headers = calls[0]
+        self.assertEqual(url, "https://api.resend.com/emails")
+        self.assertEqual(payload["to"], ["someone@example.test"])
+        self.assertEqual(headers["Authorization"], "Bearer re_synthetic_key")
+        self.assertNotIn("<b>Name</b>", payload["html"])  # escaped
+        for status in (401, 422, 500):
+            failing = mail.ResendMailer("re_synthetic_key", "no-reply@example.test", post=lambda *a, s=status: s)
+            with self.assertRaises(mail.MailError) as caught:
+                failing.send(message)
+            self.assertNotIn("re_synthetic_key", str(caught.exception))
+            self.assertNotIn("someone@example.test", str(caught.exception))
+        broken = mail.ResendMailer("re_synthetic_key", "no-reply@example.test",
+                                   post=lambda *a: (_ for _ in ()).throw(OSError("network down re_synthetic_key")))
+        with self.assertRaises(mail.MailError) as caught:
+            broken.send(message)
+        self.assertNotIn("re_synthetic_key", str(caught.exception))
+        with self.assertRaises(mail.MailConfigError):
+            mail.ResendMailer("key", "not an address")
 
 
 if __name__ == "__main__":

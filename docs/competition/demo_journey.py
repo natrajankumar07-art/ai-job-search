@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 import httpx  # noqa: E402
-import psycopg2  # noqa: E402
+import psycopg  # noqa: E402
 import uvicorn  # noqa: E402
 
 from backend.api import app as api_module  # noqa: E402
@@ -94,7 +94,7 @@ def main():
     db = server = None
     try:
         dsn = pg.create_database("demo")
-        conn = psycopg2.connect(dsn)
+        conn = psycopg.connect(dsn)
         migrate.migrate(conn)
         conn.close()
         login = lambda role: dsn.replace("user=postgres", f"user=jobsearch_{role}_login")
@@ -108,7 +108,7 @@ def main():
             time.sleep(0.05)
 
         def make_admin(org):
-            with psycopg2.connect(dsn) as owner, owner.cursor() as cur:
+            with psycopg.connect(dsn) as owner, owner.cursor() as cur:
                 cur.execute("UPDATE organization_members SET app_role='organization_admin' WHERE org_id=%s", (org,))
             owner.close()
 

@@ -4,7 +4,7 @@ Runs against a throwaway PostgreSQL (backend/db/ephemeral.py: a temporary cluste
 Unix socket, no network) with synthetic data only. The AI provider is a
 RecordedProvider or a fake client: no Anthropic API call is ever made.
 
-Skipped when psycopg2, starlette or the PostgreSQL server binaries are not installed,
+Skipped when psycopg, starlette or the PostgreSQL server binaries are not installed,
 unless BACKEND_PLATFORM_TESTS_REQUIRED=1 (set in CI): then a missing dependency is an
 error, so a broken CI setup cannot pass by skipping every test.
 """
@@ -30,8 +30,9 @@ sys.path.insert(0, str(REPO))
 sys.path.insert(0, str(REPO / "tests"))
 
 try:
-    import psycopg2
-    import psycopg2.errors
+    import psycopg
+    import psycopg.errors
+    import psycopg.errors
     from starlette.testclient import TestClient
 
     from backend.db import ephemeral
@@ -40,7 +41,7 @@ except ImportError:
     DEPS = False
 
 if not DEPS and os.environ.get("BACKEND_PLATFORM_TESTS_REQUIRED") == "1":
-    raise RuntimeError("BACKEND_PLATFORM_TESTS_REQUIRED=1 but psycopg2, starlette or the PostgreSQL "
+    raise RuntimeError("BACKEND_PLATFORM_TESTS_REQUIRED=1 but psycopg, starlette or the PostgreSQL "
                        "server binaries (initdb, pg_ctl) are missing")
 
 if DEPS:
@@ -72,16 +73,36 @@ def tearDownModule():
         PG.stop()
 
 
+def profile_migrations():
+    """The migrations of the profile under test (BACKEND_DB_PROFILE), variants included."""
+    return migrate.discover(profile=migrate.profile_name())
+
+
+def copy_migrations(folder: Path, keep=lambda m: True) -> None:
+    """Copy the profile's migrations to folder, each variant into folder/<profile>/."""
+    for m in profile_migrations():
+        if keep(m):
+            shutil.copy(migrate.MIGRATIONS / m.path.name, folder / m.path.name)  # the original
+            if m.variant:
+                (folder / m.variant).mkdir(exist_ok=True)
+                shutil.copy(m.path, folder / m.variant / m.path.name)
+
+
+def applied_names(*versions: int) -> list[str]:
+    return [f"{m.version:04d}_{m.recorded_name}" for m in profile_migrations()
+            if not versions or m.version in versions]
+
+
 def fresh_database(migrated: bool = True) -> str:
     dsn = PG.create_database(f"t{next(_db_names)}")
     if migrated:
-        conn = psycopg2.connect(dsn)
+        conn = psycopg.connect(dsn)
         migrate.migrate(conn)
         conn.close()
     return dsn
 
 
-@unittest.skipUnless(DEPS, "needs psycopg2, starlette and PostgreSQL server binaries")
+@unittest.skipUnless(DEPS, "needs psycopg, starlette and PostgreSQL server binaries")
 class PlatformTest(unittest.TestCase):
     """A fresh migrated database per test class, with two synthetic organizations."""
 
@@ -159,15 +180,15 @@ class PlatformTest(unittest.TestCase):
 
 # --- migrations --------------------------------------------------------------------------
 
-@unittest.skipUnless(DEPS, "needs psycopg2, starlette and PostgreSQL server binaries")
+@unittest.skipUnless(DEPS, "needs psycopg, starlette and PostgreSQL server binaries")
 class MigrationTests(unittest.TestCase):
     TABLES = {"users", "organizations", "organization_members", "candidate_profiles", "resumes", "job_sources",
               "job_postings", "job_evaluations", "applications", "application_events", "audit_events",
               "usage_records", "background_jobs"}
 
     def test_applies_in_order_and_is_idempotent(self):
-        conn = psycopg2.connect(fresh_database(migrated=False))
-        expected = [f"{m.version:04d}_{m.name}" for m in migrate.discover()]
+        conn = psycopg.connect(fresh_database(migrated=False))
+        expected = applied_names()
         self.assertEqual(migrate.migrate(conn), expected)
         self.assertEqual(migrate.migrate(conn), [])
         with conn.cursor() as cur:
@@ -187,9 +208,8 @@ class MigrationTests(unittest.TestCase):
     def test_edited_migration_is_refused(self):
         folder = Path(tempfile.mkdtemp())
         try:
-            for f in migrate.discover():
-                shutil.copy(f.path, folder / f.path.name)
-            conn = psycopg2.connect(fresh_database(migrated=False))
+            copy_migrations(folder)
+            conn = psycopg.connect(fresh_database(migrated=False))
             migrate.migrate(conn, folder)
             (folder / "0001_core_schema.sql").write_text(migrate.discover()[0].sql + "\n-- edited\n")
             with self.assertRaisesRegex(migrate.MigrationError, "changed after it was applied"):
@@ -202,7 +222,7 @@ class MigrationTests(unittest.TestCase):
         folder = Path(tempfile.mkdtemp())
         try:
             (folder / "0001_partial.sql").write_text("CREATE TABLE half_done (id int); SELECT no_such_function();")
-            conn = psycopg2.connect(fresh_database(migrated=False))
+            conn = psycopg.connect(fresh_database(migrated=False))
             with self.assertRaises(migrate.MigrationError):
                 migrate.migrate(conn, folder)
             with conn.cursor() as cur:
@@ -225,10 +245,8 @@ class MigrationTests(unittest.TestCase):
         folder = Path(tempfile.mkdtemp())
         conn = None
         try:
-            for item in migrate.discover():
-                if item.version < 6:
-                    shutil.copy(item.path, folder / item.path.name)
-            conn = psycopg2.connect(fresh_database(migrated=False))
+            copy_migrations(folder, lambda item: item.version < 6)
+            conn = psycopg.connect(fresh_database(migrated=False))
             migrate.migrate(conn, folder)
             with conn.cursor() as cur:
                 cur.execute("CREATE ROLE phase3_unsafe_member NOLOGIN")
@@ -255,10 +273,7 @@ class MigrationTests(unittest.TestCase):
                 cur.execute("REVOKE phase3_unsafe_member FROM jobsearch_app_login")
                 cur.execute("DROP ROLE phase3_unsafe_member")
             conn.commit()
-            self.assertEqual(migrate.migrate(conn), ["0006_tenant_context_integrity", "0007_bound_tenant_capabilities",
-                                                    "0008_runtime_login_hardening",
-                                                    "0009_job_update_and_signal_limits",
-                                                   "0010_posting_dates"])
+            self.assertEqual(migrate.migrate(conn), applied_names(6, 7, 8, 9, 10, 11))
         finally:
             if conn is not None:
                 # Keep cluster-wide roles safe even if an assertion fails.
@@ -298,7 +313,7 @@ class TenantIsolationTests(PlatformTest):
             self.assertEqual(repo.get_profile(cur, self.p_a)["display_name"], "Synthetic A")
 
     def test_cannot_write_a_row_into_another_tenant(self):
-        with self.assertRaises(psycopg2.errors.InsufficientPrivilege):  # RLS WITH CHECK
+        with self.assertRaises(psycopg.errors.InsufficientPrivilege):  # RLS WITH CHECK
             with self.tenant(self.org_b) as cur:
                 cur.execute("INSERT INTO candidate_profiles (org_id, display_name, data) VALUES (%s, 'x', '{}')",
                             (self.org_a,))
@@ -306,7 +321,7 @@ class TenantIsolationTests(PlatformTest):
     def test_cannot_link_to_another_tenants_row(self):
         with self.tenant(self.org_b) as cur:
             self.assertIsNone(repo.get_profile(cur, self.p_a))
-        with self.assertRaises(psycopg2.errors.ForeignKeyViolation):  # composite (org_id, id) key
+        with self.assertRaises(psycopg.errors.ForeignKeyViolation):  # composite (org_id, id) key
             with self.db.owner() as cur:
                 cur.execute("""INSERT INTO resumes (org_id, profile_id, filename, media_type, byte_size, sha256,
                                storage_key) VALUES (%s, %s, 'cv.pdf', 'application/pdf', 10, %s, 'k')""",
@@ -323,13 +338,13 @@ class TenantIsolationTests(PlatformTest):
         for sql in ("SELECT * FROM users", "INSERT INTO organizations (name) VALUES ('x')",
                     "INSERT INTO organization_members (org_id, user_id, role) VALUES (app_current_org(), "
                     "gen_random_uuid(), 'owner')", "UPDATE organizations SET monthly_ai_budget_usd = 1000"):
-            with self.subTest(sql=sql), self.assertRaises(psycopg2.errors.InsufficientPrivilege):
+            with self.subTest(sql=sql), self.assertRaises(psycopg.errors.InsufficientPrivilege):
                 with self.tenant(self.org_a) as cur:
                     cur.execute(sql)
 
     def test_membership_check(self):
         # The membership oracle belongs to the trusted authentication login only.
-        with self.db.app() as cur, self.assertRaises(psycopg2.errors.InsufficientPrivilege):
+        with self.db.app() as cur, self.assertRaises(psycopg.errors.InsufficientPrivilege):
             cur.execute("SELECT app_membership(%s, %s) AS r", (self.owner_a, self.org_a))
         with self.db.auth() as cur:
             cur.execute("SELECT app_membership(%s, %s) AS r", (self.owner_a, self.org_a))
@@ -917,7 +932,7 @@ class AuditTests(PlatformTest):
                 audit.append(cur, self.org_a, "test.event", actor_kind="system", details={"n": i})
             self.assertTrue(audit.verify(cur, self.org_a)["ok"])
         for sql in ("UPDATE audit_events SET details = '{}'::jsonb", "DELETE FROM audit_events"):
-            with self.subTest(sql=sql), self.assertRaises(psycopg2.Error):
+            with self.subTest(sql=sql), self.assertRaises(psycopg.Error):
                 with self.db.owner() as cur:  # not even the owner
                     cur.execute(sql)
         with self.db.owner() as cur:  # simulate tampering below the trigger

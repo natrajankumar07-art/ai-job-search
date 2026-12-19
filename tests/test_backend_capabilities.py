@@ -21,8 +21,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 try:
-    import psycopg2
-    import psycopg2.extras
+    import psycopg
+    import psycopg.errors
+    from psycopg.rows import dict_row
+    from psycopg.types.json import Jsonb
     from starlette.testclient import TestClient
     from backend.db import ephemeral, migrate
     from backend.api.app import create_app
@@ -37,23 +39,32 @@ except ImportError:
     DEPS = False
 
 if not DEPS and os.environ.get("BACKEND_AUTH_TESTS_REQUIRED") == "1":
-    raise RuntimeError("capability tests require psycopg2, Starlette, argon2-cffi and PostgreSQL binaries")
+    raise RuntimeError("capability tests require psycopg, Starlette, argon2-cffi and PostgreSQL binaries")
 
 PORT = 54333
+
+
+def applied_names(*versions: int) -> list[str]:
+    """Names migrate() reports for these versions under the profile being tested."""
+    return [f"{m.version:04d}_{m.recorded_name}" for m in migrate.discover(profile=migrate.profile_name())
+            if m.version in versions]
+
+
+NEON = migrate.profile_name() == "neon" if DEPS else False
 
 
 def digest() -> str:
     return hashlib.sha256(uuid.uuid4().bytes).hexdigest()
 
 
-@unittest.skipUnless(DEPS, "requires psycopg2, Starlette and PostgreSQL binaries")
+@unittest.skipUnless(DEPS, "requires psycopg, Starlette and PostgreSQL binaries")
 class CapabilityTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.pg = ephemeral.EphemeralPostgres(port=PORT).start()
         cls.addClassCleanup(cls.pg.stop)  # also when the rest of the setup fails
         cls.dsn = cls.pg.create_database("capabilities")
-        conn = psycopg2.connect(cls.dsn)
+        conn = psycopg.connect(cls.dsn)
         migrate.migrate(conn)
         conn.close()
         cls.app_dsn = cls.login("jobsearch_app_login")
@@ -96,8 +107,8 @@ class CapabilityTest(unittest.TestCase):
     @contextmanager
     def raw_app(self):
         """A jobsearch_app_login transaction under SET LOCAL ROLE jobsearch_app with an xid."""
-        conn = psycopg2.connect(self.app_dsn)
-        cur = conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        conn = psycopg.connect(self.app_dsn)
+        cur = conn.cursor(row_factory=dict_row)
         try:
             cur.execute("SET LOCAL ROLE jobsearch_app")
             cur.execute("SELECT pg_backend_pid() AS pid, pg_current_xact_id()::text AS xid")
@@ -118,7 +129,7 @@ class CapabilityTest(unittest.TestCase):
 
     @staticmethod
     def denied(cur, sql, args=(), error=None):
-        error = error or psycopg2.errors.InsufficientPrivilege
+        error = error or psycopg.errors.InsufficientPrivilege
         cur.execute("SAVEPOINT probe")
         try:
             cur.execute(sql, args)
@@ -134,7 +145,7 @@ class CapabilityTest(unittest.TestCase):
         with self.db.owner() as cur:
             cur.execute("""INSERT INTO background_jobs(org_id,kind,payload,idempotency_key,max_attempts)
                            VALUES (%s,%s,%s::jsonb,%s,3) RETURNING id""",
-                        (org, kind, psycopg2.extras.Json(payload or {}), str(uuid.uuid4())))
+                        (org, kind, Jsonb(payload or {}), str(uuid.uuid4())))
             return cur.fetchone()["id"]
 
     def drain(self):
@@ -151,9 +162,9 @@ class TenantCapabilityReplayTests(CapabilityTest):
     """C-1: a capability is bound to one backend and one transaction and consumed once."""
 
     def test_stolen_capability_cannot_be_replayed(self):
-        attacker = psycopg2.connect(self.app_dsn)
+        attacker = psycopg.connect(self.app_dsn)
         attacker.autocommit = True
-        acur = attacker.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        acur = attacker.cursor(row_factory=dict_row)
         self.addCleanup(attacker.close)
         with self.raw_app() as (victim, vcur, pid, xid):
             # 1. A legitimate capability for organization B, bound to the victim backend.
@@ -227,7 +238,7 @@ class TenantCapabilityReplayTests(CapabilityTest):
             self.assertIsNotNone(self.issue(self.session_b, self.org_b, pid, xid))
             self.assertIsNone(self.issue(self.session_b, self.org_b, pid, xid))    # one per transaction
         # A backend that is not jobsearch_app_login (here, the superuser) is refused.
-        owner = psycopg2.connect(self.dsn)
+        owner = psycopg.connect(self.dsn)
         self.addCleanup(owner.close)
         with owner.cursor() as cur:
             cur.execute("SELECT pg_backend_pid(), pg_current_xact_id()::text")
@@ -283,19 +294,21 @@ class DevelopmentIssuerTests(CapabilityTest):
 
     def test_no_role_can_create_a_session_less_context(self):
         for dsn in (self.auth_dsn, self.worker_dsn, self.app_dsn):
-            conn = psycopg2.connect(dsn)
+            conn = psycopg.connect(dsn)
             self.addCleanup(conn.close)
             with self.subTest(login=dsn.rsplit("user=", 1)[1]), conn.cursor() as cur:
                 cur.execute("SAVEPOINT p")
-                with self.assertRaises(psycopg2.errors.UndefinedFunction):
+                with self.assertRaises(psycopg.errors.UndefinedFunction):
                     cur.execute("SELECT auth_issue_dev_tenant_context(%s,%s)", (self.user_b, self.org_b))
                 cur.execute("ROLLBACK TO SAVEPOINT p")
-                with self.assertRaises(psycopg2.errors.UndefinedFunction):
+                with self.assertRaises(psycopg.errors.UndefinedFunction):
                     cur.execute("SELECT auth_issue_tenant_context(%s,%s)", (self.session_b, self.org_b))
                 conn.rollback()
         # Even the schema owner cannot store a user context without a session.
-        with self.raw_app() as (_conn, _cur, pid, xid), self.assertRaises(psycopg2.errors.CheckViolation):
+        with self.raw_app() as (_conn, _cur, pid, xid), self.assertRaises(psycopg.errors.CheckViolation):
             with self.db.owner() as owner:
+                if NEON:  # a non-superuser owner first takes the role it administers (rolled back below)
+                    owner.execute("GRANT jobsearch_auth_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE")
                 owner.execute("""INSERT INTO auth_tenant_contexts(context_id,org_id,user_id,bound_pid,bound_xid,
                                  expires_at) VALUES (gen_random_uuid(),%s,%s,%s,%s::xid8,now()+interval '1 minute')""",
                               (self.org_b, self.user_b, pid, xid))
@@ -312,7 +325,7 @@ class WorkerIdentityTests(CapabilityTest):
     """H-1: the worker login can claim jobs and enter a leased job's tenant, nothing else."""
 
     def test_worker_login_has_no_authentication_or_tenant_powers(self):
-        conn = psycopg2.connect(self.worker_dsn)
+        conn = psycopg.connect(self.worker_dsn)
         self.addCleanup(conn.close)
         cur = conn.cursor()
         cur.execute("SELECT session_user")
@@ -364,7 +377,7 @@ class WorkerIdentityTests(CapabilityTest):
         with wdb.worker() as cur:
             cur.execute("SELECT current_setting('jobsearch.worker_lease_key') AS k, pg_backend_pid() AS pid")
             row = cur.fetchone()
-        spy = psycopg2.connect(self.worker_dsn)
+        spy = psycopg.connect(self.worker_dsn)
         self.addCleanup(spy.close)
         with spy.cursor() as cur:
             cur.execute("SELECT coalesce(string_agg(query, ' '), '') FROM pg_stat_activity WHERE pid=%s", (row["pid"],))
@@ -487,16 +500,43 @@ class BackendSignalTests(CapabilityTest):
     """N-4: a runtime login cannot cancel or disconnect other backends of the same login."""
 
     def test_runtime_logins_cannot_signal_backends(self):
+        if NEON:
+            self.neon_limitation_is_bounded_to_the_same_login()
+            return
         for login in RUNTIME_LOGINS:
-            victim, attacker = psycopg2.connect(self.login(login)), psycopg2.connect(self.login(login))
+            victim, attacker = psycopg.connect(self.login(login)), psycopg.connect(self.login(login))
             self.addCleanup(victim.close)
             self.addCleanup(attacker.close)
             for fn in ("pg_terminate_backend", "pg_cancel_backend"):
                 with self.subTest(login=login, fn=fn):
-                    self.assertTrue(self.denied(attacker.cursor(), f"SELECT {fn}(%s)", (victim.get_backend_pid(),)))
+                    self.assertTrue(self.denied(attacker.cursor(), f"SELECT {fn}(%s)", (victim.info.backend_pid,)))
             with victim.cursor() as cur:
                 cur.execute("SELECT 1")
                 self.assertEqual(cur.fetchone()[0], 1)
+
+
+    def neon_limitation_is_bounded_to_the_same_login(self):
+        """Known limitation of the neon profile (migrations/neon/README.md): without a superuser
+        EXECUTE on the signal functions stays with PUBLIC, so a login can still signal other
+        backends of the same login. PostgreSQL itself still stops it from signalling any other
+        login's backend, and the owner's backends."""
+        for login in RUNTIME_LOGINS:
+            for other in RUNTIME_LOGINS:
+                victim, attacker = psycopg.connect(self.login(other)), psycopg.connect(self.login(login))
+                self.addCleanup(victim.close)
+                self.addCleanup(attacker.close)
+                with self.subTest(login=login, victim=other):
+                    if other == login:
+                        with attacker.cursor() as cur:  # the limitation, stated as a fact
+                            cur.execute("SELECT pg_cancel_backend(%s)", (victim.info.backend_pid,))
+                            self.assertTrue(cur.fetchone()[0])
+                        attacker.rollback()
+                        continue
+                    for fn in ("pg_terminate_backend", "pg_cancel_backend"):
+                        self.assertTrue(self.denied(attacker.cursor(), f"SELECT {fn}(%s)", (victim.info.backend_pid,)))
+                    with victim.cursor() as cur:
+                        cur.execute("SELECT 1")
+                        self.assertEqual(cur.fetchone()[0], 1)
 
 
 class JobClaimTests(CapabilityTest):
@@ -507,7 +547,7 @@ class JobClaimTests(CapabilityTest):
         job = self.enqueue(self.org_b)
         with self.raw_app() as (_conn, cur, pid, xid):
             self.assertTrue(self.denied(cur, "SELECT * FROM app_claim_job('x',60,ARRAY['ingest_posting'])",
-                                        error=psycopg2.errors.UndefinedFunction))
+                                        error=psycopg.errors.UndefinedFunction))
             self.assertTrue(self.denied(cur, "SELECT * FROM worker_claim_job('x',60,ARRAY['ingest_posting'])"))
         # Even with a legitimate capability for its own tenant, lease identity is out of reach.
         with self.raw_app() as (_conn, cur, pid, xid):
@@ -575,7 +615,7 @@ class RuntimeLoginTests(CapabilityTest):
     """L-2: runtime and startup checks of every login's identity, attributes and memberships."""
 
     def alter(self, sql):
-        conn = psycopg2.connect(self.dsn)
+        conn = psycopg.connect(self.dsn)
         conn.autocommit = True
         with conn.cursor() as cur:
             cur.execute(sql)
@@ -649,7 +689,8 @@ class EnvironmentTests(CapabilityTest):
                 worker_main(["--once"])
 
     def test_worker_refuses_to_start_without_its_own_login(self):
-        env = {"BACKEND_ENV": "production", "APP_DATABASE_URL": self.app_dsn, "AUTH_DATABASE_URL": self.auth_dsn}
+        env = {"BACKEND_ENV": "production", "APP_DATABASE_URL": self.app_dsn, "AUTH_DATABASE_URL": self.auth_dsn,
+               "BACKEND_DB_PROFILE": migrate.profile_name()}
         with patch.dict(os.environ, env, clear=True):
             self.assertEqual(worker_main(["--once"]), 2)  # WORKER_DATABASE_URL is required
         env["WORKER_DATABASE_URL"] = self.auth_dsn  # the trusted auth login is refused
@@ -659,6 +700,7 @@ class EnvironmentTests(CapabilityTest):
 
     def test_registration_needs_a_local_environment_and_an_explicit_opt_in(self):
         body = {"email": f"r-{uuid.uuid4()}@example.test", "display_name": "Synthetic", "password": "synthetic-password-123"}
+        # Production without a mailer and a public URL keeps registration off (503).
         for environment, flag, expected in (("development", None, 503), ("test", False, 503),
                                             ("production", True, 503), ("development", True, 202)):
             with self.subTest(environment=environment, flag=flag):
@@ -668,12 +710,9 @@ class EnvironmentTests(CapabilityTest):
                     body["email"] = f"r-{uuid.uuid4()}@example.test"
                     self.assertEqual(api.post("/api/v1/auth/register", json=body).status_code, expected)
         env = {"BACKEND_ENV": "production", "BACKEND_PASSWORD_REGISTRATION": "1", "BACKEND_RATE_LIMIT_SECRET": "x" * 40,
-               "APP_DATABASE_URL": "unused", "AUTH_DATABASE_URL": "unused", "OIDC_ISSUER": "https://idp.example.test",
-               "OIDC_CLIENT_ID": "c", "OIDC_CLIENT_SECRET": "s", "OIDC_REDIRECT_URI": "https://app.example.test/cb",
-               "OIDC_AUTHORIZATION_ENDPOINT": "https://idp.example.test/a", "OIDC_TOKEN_ENDPOINT": "https://idp.example.test/t",
-               "OIDC_JWKS_URI": "https://idp.example.test/k"}
+               "APP_DATABASE_URL": "unused", "AUTH_DATABASE_URL": "unused"}
         with patch.dict(os.environ, env, clear=True), patch("backend.app.db.Database", return_value=object()):
-            with self.assertRaisesRegex(RuntimeError, "registration cannot be enabled in production"):
+            with self.assertRaisesRegex(RuntimeError, "needs email delivery"):
                 api_module._from_environment()
 
 
@@ -685,16 +724,16 @@ class QueryTextExposureTests(CapabilityTest):
 
     def test_tenant_data_is_not_visible_to_other_app_backends(self):
         secret = f"SYNTHETIC-SECRET-{uuid.uuid4().hex}"
-        spy = psycopg2.connect(self.app_dsn)
+        spy = psycopg.connect(self.app_dsn)
         spy.autocommit = True
         self.addCleanup(spy.close)
-        scur = spy.cursor(cursor_factory=psycopg2.extras.RealDictCursor)
+        scur = spy.cursor(row_factory=dict_row)
         with self.db.tenant(self.org_b, SessionGrant(session_hash=self.session_b, org_id=self.org_b)) as cur:
             cur.execute("SELECT pg_backend_pid() AS pid")
             pid = cur.fetchone()["pid"]
             cur.execute("""INSERT INTO candidate_profiles(org_id,display_name,data,is_synthetic)
                            VALUES (%s,%s,%s::jsonb,true)""",
-                        (self.org_b, "B-secret", psycopg2.extras.Json({"phone": secret})))
+                        (self.org_b, "B-secret", Jsonb({"phone": secret})))
             # The victim transaction is open and idle with the INSERT as its last statement:
             # before 0008 that text, with the secret inlined, stayed in pg_stat_activity.query.
             scur.execute("SELECT pid, usename, query FROM pg_stat_activity WHERE pid <> pg_backend_pid()")
@@ -704,10 +743,31 @@ class QueryTextExposureTests(CapabilityTest):
                 self.assertNotIn(secret, r["query"] or "")
             cur.execute("DELETE FROM candidate_profiles WHERE display_name = 'B-secret'")
 
+    def test_query_text_shows_placeholders_not_values(self):
+        """The driver keeps parameter values out of the SQL text on every profile; on the neon
+        profile, where track_activities stays on, that is what protects tenant data."""
+        secret = f"SYNTHETIC-SECRET-{uuid.uuid4().hex}"
+        spy = psycopg.connect(self.app_dsn)
+        spy.autocommit = True
+        self.addCleanup(spy.close)
+        with self.db.tenant(self.org_b, SessionGrant(session_hash=self.session_b, org_id=self.org_b)) as cur:
+            cur.execute("SELECT pg_backend_pid() AS pid, %s::text AS echoed", (secret,))
+            row = cur.fetchone()
+            self.assertEqual(row["echoed"], secret)
+            with spy.cursor() as scur:
+                scur.execute("SELECT query FROM pg_stat_activity WHERE pid = %s", (row["pid"],))
+                query = scur.fetchone()[0] or ""
+            self.assertNotIn(secret, query)
+            if NEON:  # tracking is on and readable by the same login: the text is there, the value is not
+                self.assertIn("$1::text", query)
+
     def test_no_runtime_login_can_turn_query_tracking_back_on(self):
+        if NEON:
+            self.skipTest("neon profile: track_activities=off cannot be set without a superuser; "
+                          "test_query_text_shows_placeholders_not_values covers the replacement")
         for login in RUNTIME_LOGINS:
             with self.subTest(login=login):
-                conn = psycopg2.connect(self.login(login))
+                conn = psycopg.connect(self.login(login))
                 conn.autocommit = True
                 self.addCleanup(conn.close)
                 cur = conn.cursor()
@@ -716,7 +776,7 @@ class QueryTextExposureTests(CapabilityTest):
                 for sql in ("SET track_activities = on",
                             f"ALTER ROLE {login} RESET track_activities",
                             f"ALTER ROLE {login} SET track_activities = on"):
-                    with self.assertRaises(psycopg2.errors.InsufficientPrivilege, msg=sql):
+                    with self.assertRaises(psycopg.errors.InsufficientPrivilege, msg=sql):
                         cur.execute(sql)
 
 
@@ -729,7 +789,7 @@ class RoleSettingTamperTests(CapabilityTest):
 
     def tamper(self, login):
         """The login changes its own default, as a compromised process could."""
-        conn = psycopg2.connect(self.login(login))
+        conn = psycopg.connect(self.login(login))
         conn.autocommit = True
         with conn.cursor() as cur:
             cur.execute(f"ALTER ROLE {login} SET {self.TAMPER[login]}")
@@ -737,7 +797,7 @@ class RoleSettingTamperTests(CapabilityTest):
         self.addCleanup(self.restore, login)
 
     def restore(self, login):
-        conn = psycopg2.connect(self.dsn)
+        conn = psycopg.connect(self.dsn)
         conn.autocommit = True
         with conn.cursor() as cur:
             cur.execute(f"ALTER ROLE {login} RESET {self.TAMPER[login].split(' =')[0]}")
@@ -768,7 +828,7 @@ class RoleSettingTamperTests(CapabilityTest):
                 # and discarded: the next use reconnects cleanly.
                 stale = self.database()
                 if login == "jobsearch_worker_login":
-                    stale._worker_conn = psycopg2.connect(self.worker_dsn)
+                    stale._worker_conn = psycopg.connect(self.worker_dsn)
                 self.restore(login)
                 with self.assertRaisesRegex(LoginIdentityError, f"{login} has unexpected role settings"):
                     with self.open(stale, login):
@@ -785,6 +845,9 @@ class TenantLockTests(CapabilityTest):
     """N-3: no login can take another tenant's lock; tenant locks are bounded."""
 
     def test_runtime_roles_cannot_take_advisory_locks(self):
+        if NEON:
+            self.neon_advisory_locks_block_nothing()
+            return
         with self.db.owner() as cur:
             cur.execute("""SELECT r.rolname, p.oid::regprocedure::text AS fn FROM pg_proc p CROSS JOIN pg_roles r
                             WHERE p.pronamespace = 'pg_catalog'::regnamespace
@@ -796,7 +859,7 @@ class TenantLockTests(CapabilityTest):
         key = f"audit:{self.org_b}"
         for login in RUNTIME_LOGINS:
             with self.subTest(login=login):
-                conn = psycopg2.connect(self.login(login))
+                conn = psycopg.connect(self.login(login))
                 self.addCleanup(conn.close)
                 cur = conn.cursor()
                 for sql in ("SELECT pg_try_advisory_lock(hashtextextended(%s, 0))",
@@ -804,6 +867,55 @@ class TenantLockTests(CapabilityTest):
                     self.assertTrue(self.denied(cur, sql, (key,)))
         with self.db.tenant(self.org_a, SessionGrant(session_hash=self.session_a, org_id=self.org_a)) as cur:
             self.assertTrue(self.denied(cur, "SELECT pg_try_advisory_xact_lock(hashtextextended(%s, 0))", (key,)))
+
+    def neon_advisory_locks_block_nothing(self):
+        """neon profile: runtime logins keep EXECUTE on the advisory-lock functions (no superuser
+        can revoke it), so tenant and rate-limit locks are row locks instead. An attacker holding
+        every advisory key the standard profile used blocks neither of them."""
+        attacker = psycopg.connect(self.app_dsn)
+        attacker.autocommit = True
+        self.addCleanup(attacker.close)
+        bucket = digest()
+        with attacker.cursor() as cur:
+            for scope in ("audit", "budget"):
+                cur.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (f"{scope}:{self.org_b}",))
+            cur.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (f"evaluate:{self.org_b}:k",))
+            cur.execute("SELECT pg_advisory_lock(hashtextextended(%s, 0))", (bucket,))
+        with self.db.tenant(self.org_b, SessionGrant(session_hash=self.session_b, org_id=self.org_b)) as b:
+            b.execute("SET LOCAL lock_timeout = '1ms'")
+            for scope, key in (("audit", None), ("budget", None), ("evaluate", "k")):
+                b.execute("SELECT app_tenant_lock(%s, %s)", (scope, key))
+        with self.db.auth() as cur:
+            cur.execute("SET LOCAL lock_timeout = '1ms'")
+            cur.execute("SELECT auth_rate_limit(%s, 5, 60) AS ok", (bucket,))
+            self.assertTrue(cur.fetchone()["ok"])
+        with self.db.owner() as cur:  # nothing outside pg_catalog calls an advisory-lock function
+            cur.execute(r"""SELECT p.proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+                             WHERE n.nspname NOT IN ('pg_catalog','information_schema')
+                               AND p.prosrc ~* '\mpg_(try_)?advisory_[a-z_]*\s*\('""")
+            self.assertEqual(cur.fetchall(), [])
+        for table in ("tenant_locks", "auth_rate_limit_buckets"):
+            for login in RUNTIME_LOGINS:
+                with self.subTest(table=table, login=login):
+                    conn = psycopg.connect(self.login(login))
+                    self.addCleanup(conn.close)
+                    self.assertTrue(self.denied(conn.cursor(), f"SELECT count(*) FROM {table}"))
+
+    def test_rate_limit_serializes_per_bucket(self):
+        """Two callers for one bucket take turns (the lock), callers for another bucket do not wait."""
+        bucket, other = digest(), digest()
+        first = Database(self.app_dsn, auth_dsn=self.auth_dsn, maxconn=2)
+        self.addCleanup(first.close)
+        with first.auth() as holder:
+            holder.execute("SELECT auth_rate_limit(%s, 5, 60)", (bucket,))
+            with self.db.auth() as cur:
+                cur.execute("SET LOCAL lock_timeout = '200ms'")
+                cur.execute("SELECT auth_rate_limit(%s, 5, 60) AS ok", (other,))
+                self.assertTrue(cur.fetchone()["ok"])
+            with self.assertRaises(psycopg.errors.LockNotAvailable):
+                with self.db.auth() as cur:
+                    cur.execute("SET LOCAL lock_timeout = '200ms'")
+                    cur.execute("SELECT auth_rate_limit(%s, 5, 60)", (bucket,))
 
     def test_tenant_lock_needs_a_tenant_and_stays_inside_it(self):
         with self.raw_app() as (conn, cur, _pid, _xid):
@@ -813,7 +925,7 @@ class TenantLockTests(CapabilityTest):
         with self.db.tenant(self.org_a, grant_a) as a:
             for args in (("other", None), ("evaluate", None), ("audit", "k")):
                 self.assertTrue(self.denied(a, "SELECT app_tenant_lock(%s, %s)", args,
-                                            error=psycopg2.errors.InvalidParameterValue))
+                                            error=psycopg.errors.InvalidParameterValue))
             for scope, key in (("audit", None), ("budget", None), ("evaluate", "k")):
                 a.execute("SELECT app_tenant_lock(%s, %s)", (scope, key))
             # A holds every lock it can name; B's are untouched and free at once.
@@ -822,7 +934,7 @@ class TenantLockTests(CapabilityTest):
                 for scope, key in (("audit", None), ("budget", None), ("evaluate", "k")):
                     b.execute("SELECT app_tenant_lock(%s, %s)", (scope, key))
             # Within one tenant the wait is bounded by the function's own lock_timeout.
-            with self.assertRaises(psycopg2.errors.LockNotAvailable):
+            with self.assertRaises(psycopg.errors.LockNotAvailable):
                 with self.db.tenant(self.org_a, grant_a) as again:
                     again.execute("SET LOCAL statement_timeout = '20s'")  # fail, never hang, if it regresses
                     again.execute("SELECT app_tenant_lock('audit')")
@@ -836,13 +948,16 @@ class TenantLockTests(CapabilityTest):
 class MigrationUpgradeTests(CapabilityTest):
     """0007 upgrades a 0006 database, discards bearer capabilities and refuses unsafe roles."""
 
-    def migrate_to(self, version: int) -> psycopg2.extensions.connection:
+    def migrate_to(self, version: int) -> psycopg.Connection:
         folder = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, folder)
-        for item in migrate.discover():
+        for item in migrate.discover(profile=migrate.profile_name()):
             if item.version <= version:
-                shutil.copy(item.path, folder / item.path.name)
-        conn = psycopg2.connect(self.pg.create_database(f"up{uuid.uuid4().hex[:8]}"))
+                shutil.copy(migrate.MIGRATIONS / item.path.name, folder / item.path.name)
+                if item.variant:
+                    (folder / item.variant).mkdir(exist_ok=True)
+                    shutil.copy(item.path, folder / item.variant / item.path.name)
+        conn = psycopg.connect(self.pg.create_database(f"up{uuid.uuid4().hex[:8]}"))
         self.addCleanup(conn.close)
         migrate.migrate(conn, folder)
         return conn
@@ -858,19 +973,25 @@ class MigrationUpgradeTests(CapabilityTest):
         session = digest()
         cur.execute("INSERT INTO auth_sessions(token_hash,user_id,csrf_hash,expires_at) VALUES (%s,%s,%s,now()+interval '1 hour')",
                     (session, user, digest()))
+        if NEON:  # the non-superuser owner takes the role it administers, only for this call
+            cur.execute("GRANT jobsearch_auth_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE")
         cur.execute("SELECT auth_issue_tenant_context(%s,%s)", (session, org))
         bearer = cur.fetchone()[0]
+        if NEON:
+            cur.execute("REVOKE jobsearch_auth_owner FROM CURRENT_USER")
         cur.execute("INSERT INTO background_jobs(org_id,kind,idempotency_key,max_attempts,status,locked_by,locked_until)"
                     " VALUES (%s,'ingest_posting','k',3,'running','legacy-worker',now()+interval '1 hour')", (org,))
         conn.commit()
-        self.assertEqual(migrate.migrate(conn), ["0007_bound_tenant_capabilities", "0008_runtime_login_hardening",
-                                                   "0009_job_update_and_signal_limits",
-                                                   "0010_posting_dates"])
+        self.assertEqual(migrate.migrate(conn), applied_names(7, 8, 9, 10, 11))
+        if NEON:  # the table belongs to jobsearch_auth_owner, which a Neon owner must take first
+            cur.execute("GRANT jobsearch_auth_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE")
         cur.execute("SELECT count(*) FROM auth_tenant_contexts")
         self.assertEqual(cur.fetchone()[0], 0)
+        if NEON:
+            cur.execute("REVOKE jobsearch_auth_owner FROM CURRENT_USER")
         cur.execute("SELECT lease_key_hash FROM background_jobs")
         self.assertIsNone(cur.fetchone()[0])  # a pre-upgrade lease cannot be entered; it expires and retries
-        app = psycopg2.connect(conn.dsn.replace("user=postgres", "user=jobsearch_app_login"))
+        app = psycopg.connect(conn.info.dsn.replace("user=postgres", "user=jobsearch_app_login"))
         self.addCleanup(app.close)
         with app.cursor() as acur:
             acur.execute("SET LOCAL ROLE jobsearch_app")
@@ -881,29 +1002,29 @@ class MigrationUpgradeTests(CapabilityTest):
 
     def test_0008_refuses_role_defaults_a_login_set_itself(self):
         conn = self.migrate_to(7)
-        worker = psycopg2.connect(self.worker_dsn)
+        worker = psycopg.connect(self.worker_dsn)
         worker.autocommit = True
         with worker.cursor() as cur:
             cur.execute("ALTER ROLE jobsearch_worker_login SET work_mem = '1MB'")
         worker.close()
-        admin = psycopg2.connect(self.dsn)
+        admin = psycopg.connect(self.dsn)
         admin.autocommit = True
         self.addCleanup(admin.close)
         try:
-            with self.assertRaisesRegex(migrate.MigrationError, "jobsearch_worker_login has unexpected role settings"):
+            with self.assertRaisesRegex(migrate.MigrationError, "jobsearch_worker_login has role-level settings"
+                                        if NEON else "jobsearch_worker_login has unexpected role settings"):
                 migrate.migrate(conn)
         finally:
             with admin.cursor() as cur:
                 cur.execute("ALTER ROLE jobsearch_worker_login RESET work_mem")
-        self.assertEqual(migrate.migrate(conn), ["0008_runtime_login_hardening", "0009_job_update_and_signal_limits",
-                                                   "0010_posting_dates"])
+        self.assertEqual(migrate.migrate(conn), applied_names(8, 9, 10, 11))
         with admin.cursor() as cur:
             cur.execute("SELECT setconfig FROM pg_db_role_setting WHERE setrole = 'jobsearch_worker_login'::regrole")
-            self.assertEqual(cur.fetchall(), [(["track_activities=off"],)])
+            self.assertEqual(cur.fetchall(), [] if NEON else [(["track_activities=off"],)])
 
     def test_unsafe_worker_login_is_refused(self):
         conn = self.migrate_to(6)
-        admin = psycopg2.connect(self.dsn)
+        admin = psycopg.connect(self.dsn)
         admin.autocommit = True
         self.addCleanup(admin.close)
         with admin.cursor() as cur:
@@ -914,9 +1035,7 @@ class MigrationUpgradeTests(CapabilityTest):
         finally:
             with admin.cursor() as cur:
                 cur.execute("ALTER ROLE jobsearch_worker_login NOBYPASSRLS")
-        self.assertEqual(migrate.migrate(conn), ["0007_bound_tenant_capabilities", "0008_runtime_login_hardening",
-                                                   "0009_job_update_and_signal_limits",
-                                                   "0010_posting_dates"])
+        self.assertEqual(migrate.migrate(conn), applied_names(7, 8, 9, 10, 11))
 
 
 if __name__ == "__main__":

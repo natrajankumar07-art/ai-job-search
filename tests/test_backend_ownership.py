@@ -23,7 +23,7 @@ def tearDownModule():
     platform.tearDownModule()
 
 
-@unittest.skipUnless(DEPS, "needs psycopg2, starlette and PostgreSQL server binaries")
+@unittest.skipUnless(DEPS, "needs psycopg, starlette and PostgreSQL server binaries")
 class OwnershipTests(platform.PlatformTest):
     """The owner of the records is a plain member; the others include the organization's owner."""
 

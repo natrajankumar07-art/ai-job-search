@@ -162,7 +162,7 @@ xid is held by that pid as `jobsearch_app_login`); `app_enter_tenant()` consumes
 and `app_current_org()` re-checks pid, xid, session or lease during every RLS evaluation.
 A capability id is useless to any other backend or transaction, and dies with its
 transaction. Runtime logins do not publish their SQL text at all (migration 0008 sets the
-superuser-only `track_activities = off` on each), because psycopg2 inlines parameters and
+superuser-only `track_activities = off` on each), because a client-side driver inlines parameters and
 `pg_stat_activity.query` is visible to every backend of the same login. No caller-controlled setting takes part. User capabilities
 require a live session and active membership; there is no session-less capability in any
 environment (a CHECK constraint forbids one). Worker capabilities require a running job
@@ -176,10 +176,21 @@ Passwords use Argon2id; browser sessions are random opaque tokens stored only as
 SHA-256 hashes, expire after 12 hours and can be revoked. Cookie writes require
 same-origin, a double-submit CSRF header and a CSRF digest bound to the active session.
 Login throttling is shared through PostgreSQL across API workers, keyed by HMAC of
-account and IP. Password registration creates a disabled account. Authentication tests
-inject a synthetic activation token through a fixture and verify activation without
-exposing the token in the registration response. Production password registration
-fails closed until an email verification provider is configured. Platform admins can
+account and IP. Password registration creates a disabled account; it becomes active only
+through a single-use link (24 hours) sent to that address, and activation creates the
+account's personal organization through the trusted provisioning functions. Registration
+is throttled (5 per address and 20 per client address an hour, and a service-wide daily
+ceiling, `BACKEND_REGISTRATION_DAILY_LIMIT`, default 90, below Resend's free 100 a day).
+An address that is already registered gets the same answer and one email: a new link if
+it was never verified (earlier links stop working, the first password is kept), otherwise
+a notice. If the email cannot be sent, nothing is stored and the request answers 503.
+The link opens `GET /auth/verify`, a small page (strict CSP, no referrer) that posts the
+token from the URL fragment, which no server or log sees, to `/auth/activate` when the
+person presses its button. Outside development and test, registration needs
+`BACKEND_PASSWORD_REGISTRATION=1`, a mailer (`EMAIL_PROVIDER=resend`, `RESEND_API_KEY`,
+`EMAIL_FROM`) and `BACKEND_PUBLIC_URL`; with the flag but without the rest, the API
+refuses to start. In development and test without a mailer, tests inject a synthetic
+activation token through a fixture. Platform admins can
 activate or deactivate accounts at `POST /api/v1/platform/users/{user_id}/status`;
 deactivation revokes existing sessions.
 
@@ -188,13 +199,12 @@ generation, PKCE S256, one-use database state, browser binding, nonce validation
 trusted discovery metadata checks, JOSERFC signature verification, and issuer, audience,
 expiry, issued-at and verified-email checks. A new external subject is never silently
 attached to an existing email account. The flow is tested against an offline mock
-provider. It is not production-configured. Production requires `OIDC_ISSUER`,
-`OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URI`,
-`OIDC_AUTHORIZATION_ENDPOINT`, `OIDC_TOKEN_ENDPOINT`, `OIDC_JWKS_URI`, and
-`BACKEND_RATE_LIMIT_SECRET`; `OIDC_METADATA_URL` can override the standard discovery
-URL. All production OIDC URLs must use HTTPS, and the rate-limit key must be at least
-32 characters. Supply secrets through a secrets manager; no provider credentials are
-included.
+provider. It is off unless `OIDC_ISSUER` is set (the deployment uses email/password only,
+and its OIDC routes answer 404); when set, it needs `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`,
+`OIDC_REDIRECT_URI`, `OIDC_AUTHORIZATION_ENDPOINT`, `OIDC_TOKEN_ENDPOINT` and
+`OIDC_JWKS_URI` over HTTPS; `OIDC_METADATA_URL` can override the standard discovery URL.
+Production always needs `BACKEND_RATE_LIMIT_SECRET` of at least 32 characters. Supply
+secrets through a secrets manager; no provider credentials are included.
 
 Membership roles retain their existing `owner/admin/member/viewer` meanings and remain
 the permission ceiling. Existing memberships retain the compatibility `legacy`
@@ -255,6 +265,7 @@ credentials are dropped or redacted.
 |---|---|
 | `GET /health`, `GET /ready` | Liveness; database and migration check (503 when not ready) |
 | `POST /auth/register`, `/auth/activate`, `/auth/login`, `/auth/logout` | Account lifecycle and browser sessions |
+| `GET /auth/verify` | The page a verification email links to |
 | `GET /auth/csrf` | The caller's own CSRF token, for pages on `BACKEND_WEB_ORIGIN` |
 | `GET /auth/organizations`, `/me` | Active organizations, caller, organization and roles |
 | `GET /platform/admin`; `POST /platform/users/{id}/status` | Platform admin check; activate/deactivate account |
@@ -356,20 +367,26 @@ unreadable by other backends); claims store its hash on the lease. A reconnect i
 identity: leases held under the old one cannot be entered and are retried after expiry.
 
 **Migration privileges.** Migrations create roles, change function ownership and
-reference cluster-wide roles, so today they must run as a superuser (`DATABASE_URL`).
-A non-superuser migration role is not supported yet: `ALTER ... OWNER TO
-jobsearch_auth_owner` needs membership in that role, and 0006/0007 deliberately refuse
-any membership involving it (PostgreSQL 16 also grants a CREATEROLE creator membership
-automatically). On managed PostgreSQL without a superuser, the safe route is a future
-migration that explicitly allow-lists one named migration role and revokes its
-membership at the end; do not weaken the existing checks. Roles are cluster-wide: use
-one cluster per environment, or distinct credentials per database.
+reference cluster-wide roles. The standard profile runs them as a superuser
+(`DATABASE_URL`). Managed PostgreSQL without a superuser, such as Neon, uses the **neon
+profile** (`migrate.py --profile neon`, `BACKEND_DB_PROFILE=neon` for the API and worker):
+replacement files for the steps that need a superuser, which allow-list exactly the
+migration role's own irrevocable ADMIN-only membership and take a temporary membership in
+`jobsearch_auth_owner` that they revoke and check. It keeps every guarantee by other means
+except one documented limitation; see `db/migrations/neon/README.md`. Roles are
+cluster-wide: use one cluster per environment, or distinct credentials per database.
+
+**Driver.** psycopg 3 with server-side parameter binding: parameter values never appear in
+the SQL text, so `pg_stat_activity.query` shows `$1` placeholders. Automatic prepared
+statements are off, so the API also runs through a transaction-mode pooler (Neon's pooled
+endpoint); the worker needs a direct connection, because its lease lives in one session.
 
 `DATABASE_URL` remains a migration/provisioning connection and must never be used as
 the production API or worker runtime connection. Production must set `BACKEND_ENV=production`
 (there is no default: a missing or unknown value refuses to start), `APP_DATABASE_URL`,
 `AUTH_DATABASE_URL` (API), `WORKER_DATABASE_URL` (worker) and `BACKEND_RATE_LIMIT_SECRET`
-(at least 32 random characters). Production cookies are always `Secure`.
+(at least 32 random characters); `BACKEND_DB_PROFILE=neon` on Neon. Production cookies
+are always `Secure`.
 
 To let the website call the API from the browser, set `BACKEND_WEB_ORIGIN` to its one exact
 HTTPS origin (for example `https://www.example.com`); unset, only same-origin pages can.
@@ -390,6 +407,6 @@ advisory locks directly and is refused afterwards. 0008 needs a superuser, and r
 to run while a runtime login has role-level settings it may have set itself. 0009 also needs
 a superuser. Local ephemeral
 PostgreSQL uses trust authentication, so the role-specific DSNs above need no
-password. Account activation is synthetic in development; production password
-registration remains disabled until a real email-verification provider and delivery
-workflow are configured.
+password. In development without a mailer, account activation is synthetic; production
+password registration stays disabled until email delivery and `BACKEND_PUBLIC_URL` are
+configured.

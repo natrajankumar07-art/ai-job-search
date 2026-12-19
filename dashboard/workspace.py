@@ -381,7 +381,7 @@ def seed(db, owner_dsn: str) -> list[tuple[str, str, str]]:
     """Two candidates with different profiles, and one administrator of the first one's organization. All synthetic."""
     import json  # noqa: PLC0415
 
-    import psycopg2  # noqa: PLC0415
+    import psycopg  # noqa: PLC0415
 
     from backend.api.auth import hash_password, new_session_token, session_digest  # noqa: PLC0415
     from dashboard.agent import CANDIDATE  # noqa: PLC0415
@@ -394,7 +394,7 @@ def seed(db, owner_dsn: str) -> list[tuple[str, str, str]]:
             cur.execute("SELECT auth_activate(%s) AS org", (token,))
             orgs.append(cur.fetchone()["org"])
         accounts.append((name, email, password))
-    owner = psycopg2.connect(owner_dsn)
+    owner = psycopg.connect(owner_dsn)
     with owner, owner.cursor() as cur:
         for org, name in zip(orgs, ("Candidate workspace", "Other candidate workspace", "Admin workspace")):
             cur.execute("UPDATE organizations SET name=%s WHERE id=%s", (name, org))
@@ -414,7 +414,7 @@ def seed(db, owner_dsn: str) -> list[tuple[str, str, str]]:
 
 
 def main(argv=None) -> int:
-    import psycopg2  # noqa: PLC0415
+    import psycopg  # noqa: PLC0415
     import uvicorn  # noqa: PLC0415
 
     from backend.api.app import create_app  # noqa: PLC0415
@@ -430,7 +430,7 @@ def main(argv=None) -> int:
     db = None
     try:
         dsn = pg.create_database("workspace")
-        conn = psycopg2.connect(dsn)
+        conn = psycopg.connect(dsn)
         migrate.migrate(conn)
         conn.close()
         role = lambda name: dsn.replace("user=postgres", f"user=jobsearch_{name}_login")

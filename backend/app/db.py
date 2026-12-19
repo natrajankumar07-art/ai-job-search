@@ -18,10 +18,20 @@ backend or transaction can ever match its binding. Nothing caller-controlled (no
 takes part in authorization.
 
 Database.owner() is for migrations and provisioning only. Request handlers never use it.
+
+Driver: psycopg 3 with server-side parameter binding (the default Cursor). Parameter
+values travel separately from the SQL text, so pg_stat_activity.query shows `$1`
+placeholders, never tenant data, to the other backends of the same login. That is what
+keeps in-flight tenant data unreadable on a database where `track_activities=off`
+cannot be set (the "neon" profile, see backend/db/migrations/neon/README.md); on the
+"standard" profile it is a second layer under track_activities=off. Automatic prepared
+statements are off (prepare_threshold=None), so the code also runs through a
+transaction-mode connection pooler such as Neon's PgBouncer endpoint.
 """
 
 from __future__ import annotations
 
+import os
 import threading
 import uuid
 from contextlib import contextmanager
@@ -33,10 +43,24 @@ AUTH_LOGIN = "jobsearch_auth_login"
 WORKER_LOGIN = "jobsearch_worker_login"
 # The only role memberships each runtime login may have.
 EXPECTED_MEMBERSHIPS = {APP_LOGIN: [APP_ROLE], AUTH_LOGIN: [], WORKER_LOGIN: []}
-# The only role-level default a runtime login may have (0008). A login can ALTER ROLE its
-# own defaults, so anything else, in the catalog or in the settings this session started
-# with, means the login was tampered with.
-EXPECTED_ROLE_SETTINGS = ["track_activities=off"]
+# The only role-level defaults a runtime login may have, per database profile. A login
+# can ALTER ROLE its own defaults, so anything else, in the catalog or in the settings
+# this session started with, means the login was tampered with.
+#   standard: migration 0008 sets the superuser-only track_activities=off on each login.
+#   neon:     no superuser exists, so no role-level default at all is expected; tenant
+#             data stays out of pg_stat_activity through server-side parameter binding.
+PROFILES = ("standard", "neon")
+EXPECTED_ROLE_SETTINGS_BY_PROFILE = {"standard": ["track_activities=off"], "neon": []}
+EXPECTED_ROLE_SETTINGS = EXPECTED_ROLE_SETTINGS_BY_PROFILE["standard"]  # kept for existing callers
+
+
+def database_profile(value: str | None = None) -> str:
+    """The database profile, from the argument or BACKEND_DB_PROFILE (default standard).
+    Unknown values refuse to start rather than silently relaxing a check."""
+    raw = (value if value is not None else os.environ.get("BACKEND_DB_PROFILE", "standard")).strip().lower()
+    if raw not in PROFILES:
+        raise ValueError(f"BACKEND_DB_PROFILE must be one of {', '.join(PROFILES)}")
+    return raw
 
 _LOGIN_CHECK = """
 SELECT session_user::text AS login, r.rolsuper, r.rolbypassrls, r.rolcreaterole, r.rolcreatedb,
@@ -84,25 +108,94 @@ class WorkerGrant:
     worker: str
 
 
+def connect(dsn: str):
+    """A psycopg 3 connection: transactions as in psycopg2 (autocommit off), server-side
+    parameter binding, and no automatic prepared statements."""
+    import psycopg  # noqa: PLC0415 - backend dependency, imported only when used
+    return psycopg.connect(dsn, prepare_threshold=None)
+
+
+class PoolExhausted(RuntimeError):
+    pass
+
+
+class _Pool:
+    """A small thread-safe pool with psycopg2's ThreadedConnectionPool semantics: no
+    background threads (serverless friendly), connect errors raised to the caller at
+    once, and a connection that is closed or mid-transaction is discarded, not reused."""
+
+    def __init__(self, dsn: str, minconn: int, maxconn: int):
+        self._dsn, self._max = dsn, maxconn
+        self._idle: list = []
+        self._used = 0
+        self._lock = threading.Lock()
+        try:
+            for _ in range(minconn):
+                self._idle.append(connect(dsn))
+        except BaseException:
+            self.closeall()
+            raise
+
+    def getconn(self):
+        with self._lock:
+            while self._idle:
+                conn = self._idle.pop()
+                if not conn.closed:
+                    self._used += 1
+                    return conn
+            if self._used >= self._max:
+                raise PoolExhausted("connection pool exhausted")
+            self._used += 1
+        try:
+            return connect(self._dsn)
+        except BaseException:
+            with self._lock:
+                self._used -= 1
+            raise
+
+    def putconn(self, conn) -> None:
+        from psycopg.pq import TransactionStatus  # noqa: PLC0415
+        with self._lock:
+            self._used -= 1
+            if not conn.closed and conn.info.transaction_status == TransactionStatus.IDLE:
+                self._idle.append(conn)
+                return
+        if not conn.closed:
+            conn.close()
+
+    def closeall(self) -> None:
+        with self._lock:
+            idle, self._idle = self._idle, []
+        for conn in idle:
+            conn.close()
+
+
 class Database:
     def __init__(self, dsn: str, *, auth_dsn: str | None = None, worker_dsn: str | None = None,
                  owner_dsn: str | None = None, minconn: int = 1, maxconn: int = 10,
-                 verify_logins: bool = False):
-        import psycopg2  # noqa: PLC0415 - backend dependency, imported only when used
-        import psycopg2.extras  # noqa: PLC0415
-        import psycopg2.pool  # noqa: PLC0415
-        psycopg2.extras.register_uuid()
-        self._psycopg2 = psycopg2
-        self._extras = psycopg2.extras
+                 verify_logins: bool = False, profile: str | None = None):
+        import psycopg  # noqa: PLC0415 - backend dependency, imported only when used
+        from psycopg.rows import dict_row  # noqa: PLC0415
+        from psycopg.types.json import Jsonb  # noqa: PLC0415
+        self._psycopg = psycopg
+        self._dict_row = dict_row
+        self._jsonb = Jsonb
+        self.profile = database_profile(profile)
+        self.expected_role_settings = EXPECTED_ROLE_SETTINGS_BY_PROFILE[self.profile]
         self.dsn = dsn
-        self._pool = psycopg2.pool.ThreadedConnectionPool(minconn, maxconn, dsn)
-        self._auth_pool = psycopg2.pool.ThreadedConnectionPool(minconn, maxconn, auth_dsn) if auth_dsn else None
-        self._owner_pool = psycopg2.pool.ThreadedConnectionPool(minconn, maxconn, owner_dsn) if owner_dsn else None
-        # The worker's lease identity lives in its control backend, so it is one
-        # persistent connection, never a pool.
-        self._worker_dsn = worker_dsn
+        self._pool = self._auth_pool = self._owner_pool = None
         self._worker_conn = None
         self._worker_lock = threading.Lock()
+        try:
+            self._pool = _Pool(dsn, minconn, maxconn)
+            self._auth_pool = _Pool(auth_dsn, minconn, maxconn) if auth_dsn else None
+            self._owner_pool = _Pool(owner_dsn, minconn, maxconn) if owner_dsn else None
+        except BaseException:
+            self.close()
+            raise
+        # The worker's lease identity lives in its control backend, so it is one
+        # persistent connection, never a pool (and never a transaction-mode pooler).
+        self._worker_dsn = worker_dsn
         if verify_logins:
             try:
                 self.verify_logins()
@@ -130,19 +223,19 @@ class Database:
                 conn.rollback()  # never return a connection mid-transaction
             pool.putconn(conn)
 
-    @staticmethod
-    def _check_login(conn, expected: str) -> None:
+    def _check_login(self, conn, expected: str) -> None:
         """Fail closed unless the connection authenticated as `expected` and that login
         still has exactly its safe attributes, memberships and role settings (re-read every
         time), and that this session did not start under different role settings. A refused
         connection is closed, so it is discarded rather than reused once the login is repaired."""
-        problem = Database._login_problem(conn, expected)
+        problem = Database._login_problem(conn, expected, self.expected_role_settings)
         if problem is not None:
             conn.close()
             raise LoginIdentityError(problem)
 
     @staticmethod
-    def _login_problem(conn, expected: str) -> str | None:
+    def _login_problem(conn, expected: str, expected_settings=None) -> str | None:
+        expected_settings = EXPECTED_ROLE_SETTINGS if expected_settings is None else list(expected_settings)
         with conn.cursor() as cur:
             cur.execute(_LOGIN_CHECK)
             row = cur.fetchone()
@@ -154,7 +247,7 @@ class Database:
             return f"database login {expected} has unsafe role attributes"
         if list(member_of or []) != EXPECTED_MEMBERSHIPS[expected]:
             return f"database login {expected} has unexpected role memberships"
-        if list(role_settings or []) != EXPECTED_ROLE_SETTINGS or list(session_settings or []) != EXPECTED_ROLE_SETTINGS:
+        if list(role_settings or []) != expected_settings or list(session_settings or []) != expected_settings:
             return f"database login {expected} has unexpected role settings"
         return None
 
@@ -182,7 +275,7 @@ class Database:
         elif not isinstance(grant, WorkerGrant):
             raise TenantRequired("a session or worker tenant grant is required")
         with self._connection() as conn:
-            cur = conn.cursor(cursor_factory=self._extras.RealDictCursor)
+            cur = conn.cursor(row_factory=self._dict_row)
             try:
                 self._check_login(conn, APP_LOGIN)
                 cur.execute(f"SET LOCAL ROLE {APP_ROLE}")
@@ -219,7 +312,7 @@ class Database:
         """A transaction as the application role with no tenant capability: row-level
         security shows it no tenant rows."""
         with self._connection() as conn:
-            cur = conn.cursor(cursor_factory=self._extras.RealDictCursor)
+            cur = conn.cursor(row_factory=self._dict_row)
             try:
                 self._check_login(conn, APP_LOGIN)
                 cur.execute(f"SET LOCAL ROLE {APP_ROLE}")
@@ -238,7 +331,7 @@ class Database:
         if self._owner_pool is None:
             raise RuntimeError("no owner database connection is configured")
         with self._connection(self._owner_pool) as conn:
-            cur = conn.cursor(cursor_factory=self._extras.RealDictCursor)
+            cur = conn.cursor(row_factory=self._dict_row)
             try:
                 yield cur
                 conn.commit()
@@ -255,7 +348,7 @@ class Database:
         if self._auth_pool is None:
             raise RuntimeError("trusted authentication database role is not configured")
         with self._connection(self._auth_pool) as conn:
-            cur = conn.cursor(cursor_factory=self._extras.RealDictCursor)
+            cur = conn.cursor(row_factory=self._dict_row)
             try:
                 self._check_login(conn, AUTH_LOGIN)
                 yield cur
@@ -277,8 +370,8 @@ class Database:
         with self._worker_lock:
             conn = self._worker_conn
             if conn is None or conn.closed:
-                conn = self._worker_conn = self._psycopg2.connect(self._worker_dsn)
-            cur = conn.cursor(cursor_factory=self._extras.RealDictCursor)
+                conn = self._worker_conn = connect(self._worker_dsn)
+            cur = conn.cursor(row_factory=self._dict_row)
             try:
                 self._check_login(conn, WORKER_LOGIN)
                 yield cur
@@ -286,7 +379,7 @@ class Database:
             except BaseException as exc:
                 if not conn.closed:
                     conn.rollback()
-                if isinstance(exc, (self._psycopg2.OperationalError, self._psycopg2.InterfaceError)):
+                if isinstance(exc, (self._psycopg.OperationalError, self._psycopg.InterfaceError)):
                     conn.close()
                 raise
             finally:
@@ -312,4 +405,4 @@ class Database:
 
     def json(self, value):
         """Wrap a value for a json/jsonb parameter."""
-        return self._extras.Json(value)
+        return self._jsonb(value)

@@ -113,16 +113,23 @@ jobs:
         run: python -m unittest discover -s tests -t . -v
 
   backend-platform-tests:
-    # The Phase 2.3 backend tests (tests/test_backend_platform.py) need psycopg2,
-    # starlette and a PostgreSQL server; they skip elsewhere. Here the server is a
+    # The Phase 2.3 backend tests (tests/test_backend_platform.py) need psycopg 3,
+    # starlette and a PostgreSQL server; they skip elsewhere. They run twice: on the
+    # standard migration profile (superuser) and on the neon profile, where the test
+    # clusters imitate a managed service and every migration and test runs without
+    # superuser rights (backend/db/migrations/neon/README.md). Here the server is a
     # throwaway cluster the tests start themselves (backend/db/ephemeral.py, Unix
     # socket only, no network listener) from the PostgreSQL binaries preinstalled on
     # the runner. BACKEND_PLATFORM_TESTS_REQUIRED=1 makes a missing dependency fail
     # the job instead of skipping every test. No test calls the Claude API.
-    name: Backend platform tests (PostgreSQL)
+    name: Backend platform tests (PostgreSQL, ${{ matrix.profile }} profile)
     needs: [lint, security-guards]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [standard, neon]
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -138,13 +145,17 @@ jobs:
           test -x "$PGBIN/initdb" && test -x "$PGBIN/pg_ctl"
           echo "$PGBIN" >> "$GITHUB_PATH"
           "$PGBIN/postgres" --version
+      - name: Install PgBouncer (transaction-mode pooling test, as Neon's pooled endpoint)
+        run: sudo apt-get install -y --no-install-recommends pgbouncer
       - name: Backend platform, authentication, capability and AI core tests
         env:
           BACKEND_PLATFORM_TESTS_REQUIRED: "1"
           BACKEND_AUTH_TESTS_REQUIRED: "1"
+          BACKEND_DB_PROFILE: ${{ matrix.profile }}
         run: >-
           python -m unittest tests.test_backend_platform tests.test_backend_auth
-          tests.test_backend_capabilities tests.test_backend_ai_core -v
+          tests.test_backend_capabilities tests.test_backend_ai_core
+          tests.test_backend_ownership tests.test_backend_neon_profile tests.test_backend_pooler -v
 
   dependency-review:
     name: Dependency review

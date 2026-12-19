@@ -8,7 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 try:
-    import psycopg2
+    import psycopg
     from starlette.testclient import TestClient
     from backend.api.app import create_app
     from backend.api.auth import SessionAuthenticator
@@ -33,7 +33,7 @@ class WorkspaceTests(unittest.TestCase):
         pg = ephemeral.EphemeralPostgres().start()
         cls.addClassCleanup(pg.stop)
         dsn = pg.create_database("workspace")
-        conn = psycopg2.connect(dsn)
+        conn = psycopg.connect(dsn)
         migrate.migrate(conn)
         conn.close()
         role = lambda name: dsn.replace("user=postgres", f"user=jobsearch_{name}_login")
