@@ -29,12 +29,20 @@ class EphemeralPostgres:
         self._env = {**os.environ, "LC_ALL": "C", "LANG": "C"}
 
     def start(self) -> "EphemeralPostgres":
+        try:
+            return self._start()
+        except BaseException:
+            self.stop()  # never leave a half-started cluster or its directory behind
+            raise
+
+    def _start(self) -> "EphemeralPostgres":
         run = dict(env=self._env, check=True, capture_output=True, text=True)
         subprocess.run(["initdb", "-D", str(self.data), "-U", "postgres", "--auth=trust", "-E", "UTF8",
                         "--locale=C"], **run)
         # fsync off: a throwaway cluster, never real data.
         options = (f"-k {self.dir} -c listen_addresses='' -p {self.port} "
-                   "-c fsync=off -c synchronous_commit=off -c full_page_writes=off")
+                   "-c fsync=off -c synchronous_commit=off -c full_page_writes=off "
+                   "-c lock_timeout=30s")  # a locking regression fails instead of hanging
         subprocess.run(["pg_ctl", "-D", str(self.data), "-l", str(self.dir / "log"), "-w",
                         "-o", options, "start"], **run)
         return self

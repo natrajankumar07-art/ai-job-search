@@ -3,7 +3,7 @@
 Lifecycle: queued -> running (a worker holds a lease) -> succeeded | failed | dead,
 or back to queued with a delay when a retryable failure has attempts left. A running
 job whose lease expires (the worker died) is claimed again; on its last attempt it
-goes to dead instead (see app_claim_job in migration 0002).
+goes to dead instead (see worker_claim_job in migration 0007).
 
 Idempotency: (org_id, kind, idempotency_key) is unique. Enqueueing the same key again
 returns the existing job instead of creating a second one.
@@ -64,10 +64,9 @@ def get_job(cur, job_id) -> dict | None:
 
 
 def claim(db, *, worker: str, lease_seconds: int = 300, kinds=KINDS) -> dict | None:
-    """Claim the next runnable job of any organization. Returns its id, org, kind and attempt."""
-    with db.app() as cur:
-        cur.execute("SELECT * FROM app_claim_job(%s, %s, %s)", (worker, lease_seconds, list(kinds)))
-        return cur.fetchone()
+    """Claim the next runnable job of any organization on the worker's own control
+    connection (jobsearch_worker_login). Returns its id, org, kind and attempt."""
+    return db.claim_job(worker=worker, lease_seconds=lease_seconds, kinds=kinds)
 
 
 def _owned(cur, job_id, worker: str) -> bool:

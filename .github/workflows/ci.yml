@@ -138,10 +138,13 @@ jobs:
           test -x "$PGBIN/initdb" && test -x "$PGBIN/pg_ctl"
           echo "$PGBIN" >> "$GITHUB_PATH"
           "$PGBIN/postgres" --version
-      - name: Backend platform and AI core tests
+      - name: Backend platform, authentication, capability and AI core tests
         env:
           BACKEND_PLATFORM_TESTS_REQUIRED: "1"
-        run: python -m unittest tests.test_backend_platform tests.test_backend_ai_core -v
+          BACKEND_AUTH_TESTS_REQUIRED: "1"
+        run: >-
+          python -m unittest tests.test_backend_platform tests.test_backend_auth
+          tests.test_backend_capabilities tests.test_backend_ai_core -v
 
   dependency-review:
     name: Dependency review

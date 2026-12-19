@@ -20,6 +20,29 @@ class Body(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
+class Register(Body):
+    email: str = Field(min_length=6, max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    display_name: str = Field(min_length=1, max_length=200)
+    password: str = Field(min_length=12, max_length=1024)
+
+
+class Login(Body):
+    email: str = Field(min_length=3, max_length=320)
+    password: str = Field(min_length=1, max_length=1024)
+
+
+class Activate(Body):
+    token: str = Field(min_length=32, max_length=200)
+
+
+class RoleUpdate(Body):
+    role: Literal["candidate", "recruiter", "organization_admin"]
+
+
+class AccountStatusUpdate(Body):
+    status: Literal["active", "disabled"]
+
+
 def _profile_data(value: dict) -> dict:
     if len(json.dumps(value, ensure_ascii=False).encode("utf-8")) > MAX_PROFILE_BYTES:
         raise ValueError(f"profile data must be at most {MAX_PROFILE_BYTES} bytes")

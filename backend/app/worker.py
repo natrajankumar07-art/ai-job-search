@@ -27,6 +27,8 @@ from backend.ai_core.provider import Budget, BudgetExceeded, ProviderError, Reco
 from backend.ai_core.tasks import evaluate_fit
 
 from . import audit, jobs, repositories as repo, services, usage
+from .db import TenantRequired, WorkerGrant
+from .environment import backend_environment
 from .jobs import JobError
 
 
@@ -45,26 +47,42 @@ class Worker:
         if claimed is None:
             return None
         org, job_id, kind = claimed["org_id"], claimed["job_id"], claimed["kind"]
+        # Every tenant transaction asks PostgreSQL for a capability bound to that
+        # transaction and to this worker's live lease; losing the lease fails closed.
+        grant = WorkerGrant(job_id=job_id, worker=self.name)
+        lease_lost = {"job_id": job_id, "kind": kind, "status": "lease_lost"}
         handler = getattr(self, f"handle_{kind}", None)
         try:
             if handler is None:
                 raise JobError(f"no handler for job kind {kind!r}", retryable=False)
-            result = handler(org, job_id)
+            result = handler(org, job_id, grant)
+        except TenantRequired:
+            # Leave the lease to expire so a correctly configured worker can retry.
+            return lease_lost
         except JobError as exc:
-            return self._failed(org, claimed, str(exc), exc.retryable, exc.details)
+            return self._failed_or_lost(org, claimed, grant, str(exc), exc.retryable, exc.details, lease_lost)
         except Exception as exc:  # an unexpected fault: retry if attempts remain
-            return self._failed(org, claimed, f"{type(exc).__name__}: internal error", True,
-                                {"error_type": type(exc).__name__})
-        with self.db.tenant(org) as cur:
-            jobs.succeed(cur, job_id, worker=self.name, result=result)
-            audit.append(cur, org, "job.succeeded", actor_kind="worker", target_type="background_job",
-                         target_id=job_id, details={"kind": kind, "attempt": claimed["attempt"]})
+            return self._failed_or_lost(org, claimed, grant, f"{type(exc).__name__}: internal error", True,
+                                        {"error_type": type(exc).__name__}, lease_lost)
+        try:
+            with self.db.tenant(org, grant) as cur:
+                jobs.succeed(cur, job_id, worker=self.name, result=result)
+                audit.append(cur, org, "job.succeeded", actor_kind="worker", target_type="background_job",
+                             target_id=job_id, details={"kind": kind, "attempt": claimed["attempt"]})
+        except TenantRequired:
+            return lease_lost
         return {"job_id": job_id, "kind": kind, "status": "succeeded", "result": result}
 
-    def _failed(self, org, claimed, message: str, retryable: bool, details: dict) -> dict:
+    def _failed_or_lost(self, org, claimed, grant, message, retryable, details, lease_lost) -> dict:
+        try:
+            return self._failed(org, claimed, grant, message, retryable, details)
+        except TenantRequired:
+            return lease_lost
+
+    def _failed(self, org, claimed, grant, message: str, retryable: bool, details: dict) -> dict:
         error = {"message": message[:500], "retryable": retryable, **{k: v for k, v in details.items()
                                                                        if k != "message"}}
-        with self.db.tenant(org) as cur:
+        with self.db.tenant(org, grant) as cur:
             status = jobs.fail(cur, claimed["job_id"], worker=self.name, attempt=claimed["attempt"],
                                max_attempts=claimed["max_attempts"], error=error, retryable=retryable)
             audit.append(cur, org, f"job.{'retry_scheduled' if status == 'queued' else status or 'lease_lost'}",
@@ -90,12 +108,12 @@ class Worker:
             raise JobError("job not found in its organization", retryable=False)
         return job
 
-    def handle_evaluate_fit(self, org, job_id) -> dict:
+    def handle_evaluate_fit(self, org, job_id, grant) -> dict:
         # Failures are written first and raised after the transaction commits: raising
         # inside db.tenant() would roll the failure record back.
         failure = None
         # 1. Load and reserve, in one short transaction.
-        with self.db.tenant(org) as cur:
+        with self.db.tenant(org, grant) as cur:
             job = self._job(cur, job_id)
             evaluation = repo.get_evaluation(cur, job["payload"].get("evaluation_id"))
             if evaluation is None or evaluation["status"] != "pending":
@@ -116,7 +134,7 @@ class Worker:
             error = exc
 
         # 3. Record the outcome.
-        with self.db.tenant(org) as cur:
+        with self.db.tenant(org, grant) as cur:
             if usage_row is not None:
                 usage.finish_call(cur, usage_row["id"], budget, result=result,
                                   error=error if isinstance(error, ProviderError) else None)
@@ -169,7 +187,8 @@ class Worker:
             return None, (profile, posting, Budget(max(worst or 1.0, 1.0)), None, False)
         # One budget decision per organization at a time, so two workers cannot both
         # spend the last of the month.
-        cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", (f"budget:{org}",))
+        # app_tenant_lock (0008) locks only keys of this transaction's own tenant.
+        cur.execute("SELECT app_tenant_lock('budget')")
         remaining = usage.remaining_this_month(cur)
         per_call = float(job["payload"].get("budget_usd") or 1.0)
         if worst is None or worst > min(per_call, remaining):
@@ -187,10 +206,10 @@ class Worker:
         audit.append(cur, org, f"evaluation.{status}", actor_kind="worker", target_type="job_evaluation",
                      target_id=evaluation["id"], details={"kind": error.get("kind")})
 
-    def handle_ingest_posting(self, org, job_id) -> dict:
+    def handle_ingest_posting(self, org, job_id, grant) -> dict:
         """Store a posting whose text was submitted for background ingestion. No fetching:
         retrieving pages from job portals is not part of this phase."""
-        with self.db.tenant(org) as cur:
+        with self.db.tenant(org, grant) as cur:
             job = self._job(cur, job_id)
             p = job["payload"]
             try:
@@ -206,10 +225,10 @@ class Worker:
         return {"posting_id": str(posting["id"]), "created": created,
                 "guard_needs_review": posting["guard_needs_review"]}
 
-    def handle_update_application_status(self, org, job_id) -> dict:
+    def handle_update_application_status(self, org, job_id, grant) -> dict:
         """Record a status change (for example from a synced email). Records only; it
         never submits, sends or contacts anyone."""
-        with self.db.tenant(org) as cur:
+        with self.db.tenant(org, grant) as cur:
             job = self._job(cur, job_id)
             p = job["payload"]
             if p.get("to_status") not in repo.APPLICATION_STATUSES:
@@ -232,16 +251,25 @@ def main(argv=None) -> int:
     ap.add_argument("--provider", choices=["none", "anthropic"], default="none",
                     help="anthropic makes live, billed calls; none refuses evaluation jobs")
     args = ap.parse_args(argv)
-    url = os.environ.get("DATABASE_URL")
+    environment = backend_environment()
+    url = os.environ.get("APP_DATABASE_URL")
+    if not url and environment != "production":
+        url = os.environ.get("DATABASE_URL")
     if not url:
-        print("DATABASE_URL is not set", file=sys.stderr)
+        print("APP_DATABASE_URL is not set", file=sys.stderr)
+        return 2
+    # The worker never holds the trusted authentication login: it has its own
+    # jobsearch_worker_login, which can only claim jobs and enter a leased job's tenant.
+    worker_url = os.environ.get("WORKER_DATABASE_URL")
+    if not worker_url:
+        print("WORKER_DATABASE_URL is not set", file=sys.stderr)
         return 2
     from .db import Database  # noqa: PLC0415
     provider = None
     if args.provider == "anthropic":
         from backend.ai_core.provider import AnthropicProvider  # noqa: PLC0415
         provider = AnthropicProvider()
-    worker = Worker(Database(url), provider=provider)
+    worker = Worker(Database(url, worker_dsn=worker_url, verify_logins=True), provider=provider)
     if args.once:
         print(worker.run_once() or "no job due")
         return 0
