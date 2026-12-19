@@ -48,6 +48,12 @@ next action.
   simulated result in this server's memory. Nothing is written, sent, queued or
   submitted, and weak matches cannot be approved. Restarting the server clears it.
 
+## Candidate workspace (working prototype): `dashboard/workspace.py`
+
+A separate server for demonstrations: sign-in, profile, agent, saved decisions and the administrator's audit log, all
+through the real backend API and a throwaway PostgreSQL, with synthetic data only. It never reads the files above.
+Start and demo procedure: [`docs/competition/WORKING_PROTOTYPE.md`](../docs/competition/WORKING_PROTOTYPE.md).
+
 ## Queued work: the dashboard asks, Claude Code does
 
 Evaluating a job, drafting an application and ranking need judgement, which

@@ -26,24 +26,28 @@ import uuid
 
 from pydantic import ValidationError
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, RedirectResponse
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.cors import CORSMiddleware
 from starlette.routing import Route
 
-from backend.app import audit, jobs, repositories as repo, services, usage
+from backend.app import audit, discovery, jobs, matching, repositories as repo, services, usage
 from backend.app.db import SessionGrant, TenantRequired
 from backend.app.environment import backend_environment, is_local
 from backend.db.migrate import head_version
+from dashboard import agent as job_agent
 
 from . import schemas
 from .auth import (Authenticator, AuthConfigError, DevHeaderAuthenticator, Principal,
                    OIDCAuthenticator, PostgresLoginLimiter, SessionAuthenticator, hash_password, verify_password,
-                   new_session_token, session_digest, require_csrf)
+                   new_session_token, session_digest, require_csrf, trusted_web_origin)
 
 log = logging.getLogger("backend.api")
 MAX_BODY_BYTES = 1_000_000
+DISCOVERY_PAUSE = 10  # seconds between an organization's discovery runs
 
 
 # --- responses ------------------------------------------------------------------------
@@ -123,7 +127,8 @@ def query_int(request: Request, name: str, default: int, lo: int, hi: int) -> in
 # --- application ----------------------------------------------------------------------
 
 def create_app(db, *, authenticator: Authenticator | None = None, environment: str | None = None,
-               password_registration: bool | None = None) -> Starlette:
+               password_registration: bool | None = None, web_origin: str | None = None,
+               ai_evaluation: bool | None = None, fetch_json=discovery.fetch_json) -> Starlette:
     # Resolved once, explicitly: a missing BACKEND_ENV refuses to build the app.
     environment = backend_environment({"BACKEND_ENV": environment} if environment else None)
     production = environment == "production"
@@ -132,6 +137,11 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
     # Password self-registration has no verification email provider yet: never in
     # production, and only with an explicit opt-in elsewhere.
     password_registration = bool(password_registration) and is_local(environment)
+    # Only says whether a worker with a model provider is expected to be running; it starts nothing.
+    if ai_evaluation is None:
+        ai_evaluation = os.environ.get("BACKEND_AI_EVALUATION") == "1"
+    web_origin = trusted_web_origin(os.environ.get("BACKEND_WEB_ORIGIN") if web_origin is None else web_origin,
+                                    environment)
     login_limiter = PostgresLoginLimiter(db)
     dummy_hash = hash_password("not-a-real-password")
     oidc = authenticator if isinstance(authenticator, OIDCAuthenticator) else None
@@ -206,11 +216,31 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
             organizations = [dict(item) for item in cur.fetchall()]
         return issue_cookies(JSON({"user_id": row["user_id"], "organizations": organizations}), token, csrf)
 
+    async def csrf(request):
+        # A page on the website origin cannot read this host's csrf_token cookie, so it asks
+        # for it. Only same-origin pages and the CORS-approved origin can read the answer.
+        session, token = request.cookies.get("session", ""), request.cookies.get("csrf_token", "")
+        with db.auth() as cur:
+            cur.execute("SELECT auth_session_csrf(%s,%s) AS valid", (session_digest(session), session_digest(token)))
+            valid = cur.fetchone()["valid"]
+        if not valid:
+            # The website cannot read or clear these cookies itself. Left in place, those of a revoked session
+            # would make the CSRF guard refuse the next sign-in. A live session's cookies are never touched.
+            response = error_response(401, "unauthenticated", "missing or invalid credentials")
+            with db.auth() as cur:
+                cur.execute("SELECT auth_session_user(%s) AS user_id", (session_digest(session),))
+                live = cur.fetchone()["user_id"]
+            if session and not live:
+                response.delete_cookie("session", path="/api/v1")
+                response.delete_cookie("csrf_token", path="/api/v1")
+            return response
+        return JSON({"csrf_token": token}, headers={"Cache-Control": "no-store"})
+
     async def logout(request):
         token = request.cookies.get("session")
         if token:
             try:
-                require_csrf(request)
+                require_csrf(request, web_origin)
             except AuthConfigError:
                 raise ApiError(403, "csrf_failed", "request could not be verified") from None
             with db.auth() as cur:
@@ -434,14 +464,14 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
         p = reader(request, {"candidate", "organization_admin"})
         limit, offset = query_int(request, "limit", 50, 1, 100), query_int(request, "offset", 0, 0, 100_000)
         with db.tenant(p.org_id, p.tenant_grant) as cur:
-            return JSON({"items": repo.list_profiles(cur, limit=limit, offset=offset)})
+            return JSON({"items": repo.list_profiles(cur, owner=p.user_id, limit=limit, offset=offset)})
 
     async def profile(request):
         pid = path_uuid(request, "profile_id")
         if request.method == "GET":
             p = reader(request, {"candidate", "organization_admin"})
             with db.tenant(p.org_id, p.tenant_grant) as cur:
-                row = repo.get_profile(cur, pid)
+                row = repo.get_profile(cur, pid, owner=p.user_id)
             if row is None:
                 raise not_found("candidate profile")
             return JSON(row)
@@ -449,7 +479,8 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
         if request.method == "PATCH":
             data = await body(request, schemas.ProfileUpdate)
             with db.tenant(p.org_id, p.tenant_grant) as cur:
-                row = repo.update_profile(cur, pid, display_name=data.display_name, data=data.data)
+                row = repo.update_profile(cur, pid, display_name=data.display_name, data=data.data,
+                                          owner=p.user_id)
                 if row is not None:
                     audit.append(cur, p.org_id, "profile.updated", actor_kind="user", actor_user_id=p.user_id,
                                  target_type="candidate_profile", target_id=pid,
@@ -459,7 +490,7 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
                 raise not_found("candidate profile")
             return JSON(row)
         with db.tenant(p.org_id, p.tenant_grant) as cur:  # DELETE
-            deleted = repo.delete_profile(cur, pid)
+            deleted = repo.delete_profile(cur, pid, owner=p.user_id)
             if deleted:
                 audit.append(cur, p.org_id, "profile.deleted", actor_kind="user", actor_user_id=p.user_id,
                              target_type="candidate_profile", target_id=pid)
@@ -473,7 +504,7 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
             p = writer(request, {"candidate", "organization_admin"})
             data = await body(request, schemas.ResumeCreate)
             with db.tenant(p.org_id, p.tenant_grant) as cur:
-                if repo.get_profile(cur, pid) is None:
+                if repo.get_profile(cur, pid, owner=p.user_id) is None:
                     raise not_found("candidate profile")
                 row = repo.create_resume(cur, pid, filename=data.filename, media_type=data.media_type,
                                          byte_size=data.byte_size, sha256=data.sha256)
@@ -484,7 +515,7 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
             return JSON(row, status_code=201)
         p = reader(request, {"candidate", "organization_admin"})
         with db.tenant(p.org_id, p.tenant_grant) as cur:
-            if repo.get_profile(cur, pid) is None:
+            if repo.get_profile(cur, pid, owner=p.user_id) is None:
                 raise not_found("candidate profile")
             return JSON({"items": repo.list_resumes(cur, pid)})
 
@@ -546,7 +577,7 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
             p = writer(request, {"candidate", "organization_admin"})
             data = await body(request, schemas.EvaluationCreate)
             key = request.headers.get("idempotency-key") or str(uuid.uuid4())
-            if len(key) > 200:
+            if len(key) > 160:  # stored with the user's id in front, 200 at most
                 raise ApiError(422, "validation_error", "Idempotency-Key is too long")
             with db.tenant(p.org_id, p.tenant_grant) as cur:
                 evaluation, job, created = services.request_evaluation(
@@ -562,13 +593,13 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
         except ValueError:
             raise ApiError(422, "validation_error", "posting_id must be a UUID") from None
         with db.tenant(p.org_id, p.tenant_grant) as cur:
-            return JSON({"items": repo.list_evaluations(cur, posting_id=posting_uuid)})
+            return JSON({"items": repo.list_evaluations(cur, owner=p.user_id, posting_id=posting_uuid)})
 
     async def evaluation(request):
         eid = path_uuid(request, "evaluation_id")
         p = reader(request, {"candidate", "organization_admin"})
         with db.tenant(p.org_id, p.tenant_grant) as cur:
-            row = repo.get_evaluation(cur, eid)
+            row = repo.get_evaluation(cur, eid, owner=p.user_id)
         if row is None:
             raise not_found("evaluation")
         return JSON(row)
@@ -579,7 +610,8 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
             p = writer(request, {"candidate", "organization_admin"})
             data = await body(request, schemas.ApplicationCreate)
             with db.tenant(p.org_id, p.tenant_grant) as cur:
-                if repo.get_profile(cur, data.profile_id) is None or repo.get_posting(cur, data.posting_id) is None:
+                if repo.get_profile(cur, data.profile_id, owner=p.user_id) is None \
+                        or repo.get_posting(cur, data.posting_id) is None:
                     raise not_found("candidate profile or job posting")
                 row = repo.create_application(cur, profile_id=data.profile_id, posting_id=data.posting_id,
                                               status=data.status, created_by=p.user_id)
@@ -591,13 +623,13 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
         if status is not None and status not in repo.APPLICATION_STATUSES:
             raise ApiError(422, "validation_error", "unknown status")
         with db.tenant(p.org_id, p.tenant_grant) as cur:
-            return JSON({"items": repo.list_applications(cur, status=status)})
+            return JSON({"items": repo.list_applications(cur, owner=p.user_id, status=status)})
 
     async def application(request):
         aid = path_uuid(request, "application_id")
         p = reader(request, {"candidate", "organization_admin"})
         with db.tenant(p.org_id, p.tenant_grant) as cur:
-            row = repo.get_application(cur, aid)
+            row = repo.get_application(cur, aid, owner=p.user_id)
         if row is None:
             raise not_found("application")
         return JSON(row)
@@ -612,7 +644,7 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
             if data.event_type == "note" and not data.note:
                 raise ApiError(422, "validation_error", "note needs note text")
             with db.tenant(p.org_id, p.tenant_grant) as cur:
-                app_row = repo.get_application(cur, aid)
+                app_row = repo.get_application(cur, aid, owner=p.user_id)
                 if app_row is None:
                     raise not_found("application")
                 if data.event_type == "status_change":
@@ -630,7 +662,7 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
             return JSON({"application": app_row, "events": events}, status_code=201)
         p = reader(request, {"candidate", "organization_admin"})
         with db.tenant(p.org_id, p.tenant_grant) as cur:
-            if repo.get_application(cur, aid) is None:
+            if repo.get_application(cur, aid, owner=p.user_id) is None:
                 raise not_found("application")
             return JSON({"items": repo.list_application_events(cur, aid)})
 
@@ -639,7 +671,7 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
         jid = path_uuid(request, "job_id")
         p = reader(request, {"candidate", "recruiter", "organization_admin"})
         with db.tenant(p.org_id, p.tenant_grant) as cur:
-            row = jobs.get_job(cur, jid)
+            row = jobs.get_job(cur, jid, owner=p.user_id)
         if row is None:
             raise not_found("job")
         return JSON(jobs.public_view(row))
@@ -665,6 +697,131 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
         if row is None:
             raise not_found("open usage reservation")
         return JSON(row)
+
+    # job-search agent (Phase 4) ----------------------------------------------------
+    # dashboard/agent.py does all parsing, matching and scoring, against the signed-in user's own
+    # saved profile. Its jobs are synthetic, no LLM is called, and an approval is simulated: only
+    # the decision is stored.
+
+    AGENT_NOTICE = {"synthetic_data": True, "llm_used": False, "actions_simulated": True}
+
+    def own_profile(cur, p):
+        """The caller's own profile row and its scoring fields. Never another member's, never a stand-in."""
+        row = repo.get_own_profile(cur, p.user_id)
+        if row is None:
+            raise ApiError(409, "profile_required", "save your candidate profile first; the agent scores jobs against it")
+        fields, lacking = job_agent.profile_from(row["data"])
+        if lacking:
+            raise ApiError(409, "profile_required", f"your candidate profile still needs: {', '.join(lacking)}")
+        return row, fields
+
+    async def agent_runs(request):
+        p = reader(request, {"candidate", "organization_admin"})
+        data = await body(request, schemas.AgentRun)
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
+            row, fields = own_profile(cur, p)
+        run = job_agent.run(data.goal, data.q, data.location, data.employment_type, fields)
+        return JSON({**AGENT_NOTICE,
+                     "profile": {**fields, **{k: row[k] for k in ("id", "display_name", "is_synthetic")}}, "method": job_agent.METHOD, "weights": job_agent.WEIGHTS,
+                     "options": {"locations": job_agent.LOCATIONS, "employment_types": job_agent.EMPLOYMENT_TYPES},
+                     "goal": run["goal"], "filters": {k: run[k] for k in ("q", "location", "employment_type")},
+                     "priorities": {k: run["parsed"][k] for k in ("keywords", "locations", "employment_types")},
+                     "exclusions": run["exclusions"], "catalogue_size": len(job_agent.JOBS),
+                     "matched": run["matched"], "excluded": run["excluded"],
+                     "removed": run["removed"], "shortened": run["shortened"], "widened": run["widened"],
+                     "activity": [dict(zip(("step", "tool", "input", "output"), row)) for row in run["log"]],
+                     "results": [{**r, "explanation": job_agent.explain(r)} for r in run["results"]]})
+
+    # live discovery and matching -----------------------------------------------------
+    async def capabilities(request):
+        reader(request, {"candidate", "recruiter", "organization_admin"})
+        return JSON({"ai_evaluation": bool(ai_evaluation), "submits_applications": False,
+                     "boards": [{"id": k, "name": v} for k, v in discovery.BOARDS.items()],
+                     "max_boards": discovery.MAX_BOARDS})
+
+    async def discovery_runs(request):
+        roles = {"candidate", "recruiter", "organization_admin"}
+        if request.method == "GET":
+            p = reader(request, roles)
+            with db.tenant(p.org_id, p.tenant_grant) as cur:
+                return JSON({"items": repo.list_discovery_runs(cur)})
+        p = writer(request, roles)
+        data = await body(request, schemas.DiscoveryRun)
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
+            last = repo.list_discovery_runs(cur, 1)
+        if last and (dt.datetime.now(dt.timezone.utc) - last[0]["created_at"]).total_seconds() < DISCOVERY_PAUSE:
+            raise ApiError(429, "too_many_requests", "wait a few seconds before searching the job boards again")
+        # No transaction is open while the boards answer.
+        found = await run_in_threadpool(discovery.discover, data.boards, data.titles, data.locations, fetch=fetch_json)
+        new = known = skipped = 0
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
+            sources = {}
+            for x in found["postings"]:
+                if repo.find_posting_by_url(cur, x["url"]):
+                    known += 1
+                    continue
+                if x["board"] not in sources:
+                    sources[x["board"]] = repo.ensure_feed_source(
+                        cur, f"{x['company']} (Greenhouse job board)", f"https://boards.greenhouse.io/{x['board']}")["id"]
+                try:
+                    _, created = services.ingest_posting(
+                        cur, p.org_id, raw_text=x["text"], title=x["title"], company=x["company"], location=x["location"],
+                        url=x["url"], source_id=sources[x["board"]], posted_at=x["posted_at"], actor_user_id=p.user_id)
+                except services.ServiceError:  # no readable text: nothing to store
+                    skipped += 1
+                    continue
+                new, known = new + created, known + (not created)
+            summary = {"boards": len(data.boards), "matched": found["matched"], "new": new, "known": known, "skipped": skipped}
+            audit.append(cur, p.org_id, "discovery.completed", actor_kind="user", actor_user_id=p.user_id, details=summary)
+        return JSON({**summary, "fetched": len(found["postings"]), "limit": discovery.MAX_RESULTS, "boards": found["boards"]},
+                    status_code=201)
+
+    async def matches(request):
+        p = reader(request, {"candidate", "organization_admin"})
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
+            row, _ = own_profile(cur, p)
+            rows = repo.list_open_postings_with_text(cur)
+        items = [matching.match(row["data"], x) for x in rows]
+        items.sort(key=lambda x: (x["score"] is None, -(x["score"] or 0)))
+        return JSON({"items": items, "method": matching.METHOD, "llm_used": False,
+                     "profile": {**{k: row[k] for k in ("id", "display_name", "is_synthetic")},
+                                 **{k: matching.names(row["data"], k) for k in ("target_roles", "locations")}}})
+
+    async def dashboard(request):
+        p = reader(request, {"candidate", "organization_admin"})
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
+            out = repo.pipeline_summary(cur, p.user_id)
+            row = repo.get_own_profile(cur, p.user_id)
+        data = row["data"] if row else {}
+        wanted = ("headline", "summary", "years", "skills", "experience", "education", "target_roles", "locations",
+                  "employment_types", "work_authorization", "deal_breakers")
+        missing = [k for k in wanted if data.get(k) in (None, "", [], {})]
+        return JSON({**out, "profile": {"exists": row is not None, "missing": missing,
+                                        "complete_percent": round(100 * (len(wanted) - len(missing)) / len(wanted))}})
+
+    async def agent_decisions(request):
+        roles = {"candidate", "organization_admin"}
+        if request.method == "POST":
+            p = writer(request, roles)
+            data = await body(request, schemas.AgentDecision)
+            with db.tenant(p.org_id, p.tenant_grant) as cur:
+                _, fields = own_profile(cur, p)
+                entry = job_agent.Decisions().record_decision(data.job_id, data.decision, fields)
+                if entry is None:
+                    raise ApiError(409, "action_unavailable", "the agent proposes no such action for this job")
+                event = audit.append(cur, p.org_id, f"agent.decision_{data.decision}", actor_kind="user",
+                                     actor_user_id=p.user_id, target_type="agent_job",
+                                     details={"job_ref": data.job_id, "score": entry["score"], "band": entry["band"],
+                                              "simulated": True})
+            return JSON({**AGENT_NOTICE, "job_id": data.job_id, "decision": data.decision,
+                         "result": entry["result"], "audit_seq": event["seq"]}, status_code=201)
+        p = reader(request, roles)
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
+            items = repo.list_agent_decisions(cur, p.user_id)
+        for item in items:
+            job = job_agent.job(item["job_id"]) or {}
+            item.update(title=job.get("title"), company=job.get("company"))
+        return JSON({**AGENT_NOTICE, "items": items})
 
     async def audit_events(request):
         p = reader(request, {"organization_admin"})
@@ -701,6 +858,12 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
         Route(f"{v1}/jobs/{{job_id}}", job, methods=["GET"]),
         Route(f"{v1}/usage", usage_summary, methods=["GET"]),
         Route(f"{v1}/usage/{{usage_id}}/reconcile", usage_reconcile, methods=["POST"]),
+        Route(f"{v1}/capabilities", capabilities, methods=["GET"]),
+        Route(f"{v1}/dashboard", dashboard, methods=["GET"]),
+        Route(f"{v1}/discovery/runs", discovery_runs, methods=["GET", "POST"]),
+        Route(f"{v1}/matches", matches, methods=["GET"]),
+        Route(f"{v1}/agent/runs", agent_runs, methods=["POST"]),
+        Route(f"{v1}/agent/decisions", agent_decisions, methods=["GET", "POST"]),
         Route(f"{v1}/audit-events", audit_events, methods=["GET"]),
         Route(f"{v1}/audit-events/verify", audit_verify, methods=["GET"]),
     ]
@@ -732,6 +895,7 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
     routes[2:2] = [Route(f"{v1}/auth/register", register, methods=["POST"]),
                    Route(f"{v1}/auth/login", login, methods=["POST"]),
                    Route(f"{v1}/auth/logout", logout, methods=["POST"]),
+                   Route(f"{v1}/auth/csrf", csrf, methods=["GET"]),
                    Route(f"{v1}/auth/activate", activate, methods=["POST"]),
                    Route(f"{v1}/auth/oidc/start", oidc_start, methods=["GET"]),
                    Route(f"{v1}/auth/oidc/callback", oidc_callback, methods=["GET"])]
@@ -743,7 +907,7 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
     async def cookie_csrf_guard(request, call_next):
         if request.cookies.get("session") and request.method not in {"GET", "HEAD", "OPTIONS"}:
             try:
-                require_csrf(request)
+                require_csrf(request, web_origin)
             except AuthConfigError:
                 return error_response(403, "csrf_failed", "request could not be verified")
             with db.auth() as cur:
@@ -757,6 +921,11 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
         return await call_next(request)
 
     application.add_middleware(BaseHTTPMiddleware, dispatch=cookie_csrf_guard)
+    if web_origin:
+        # Outermost, so refusals also reach the website as readable errors.
+        application.add_middleware(CORSMiddleware, allow_origins=[web_origin], allow_credentials=True,
+                                   allow_methods=["GET", "POST", "PATCH", "DELETE"],
+                                   allow_headers=["Content-Type", "X-CSRF-Token", "X-Organization-Id"])
     return application
 
 

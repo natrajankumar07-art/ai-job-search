@@ -104,8 +104,26 @@ def session_digest(token: str) -> str:
     return hashlib.sha256(token.encode("utf-8")).hexdigest()
 
 
-def require_csrf(request):
-    # Cookie-authenticated unsafe methods require same-origin and an explicit CSRF token.
+def trusted_web_origin(value, environment):
+    """The one other origin whose pages may call this API (the website), or None.
+
+    Exact scheme://host[:port]; no wildcard, list or path. HTTPS outside development and test.
+    """
+    value = (value or "").strip().lower()
+    if not value:
+        return None
+    parsed = urlsplit(value)
+    if (parsed.scheme not in {"http", "https"} or not parsed.hostname or "*" in value or "," in value
+            or "@" in parsed.netloc or value != f"{parsed.scheme}://{parsed.netloc}"):
+        raise AuthConfigError("BACKEND_WEB_ORIGIN must be one exact origin such as https://www.example.com")
+    if parsed.scheme != "https" and not is_local(environment):
+        raise AuthConfigError("BACKEND_WEB_ORIGIN must use https")
+    return value
+
+
+def require_csrf(request, web_origin=None):
+    # Cookie-authenticated unsafe methods require an explicit CSRF token and an Origin that
+    # is this host or the one configured website origin.
     if request.method in {"GET", "HEAD", "OPTIONS"}:
         return
     origin = request.headers.get("origin")
@@ -114,7 +132,8 @@ def require_csrf(request):
     cookie = request.cookies.get("csrf_token")
     parsed = urlsplit(origin or "")
     if (parsed.scheme not in {"http", "https"} or not parsed.netloc or parsed.path or parsed.query or parsed.fragment
-            or not host or parsed.netloc.lower() != host.lower() or not csrf or not cookie
+            or not host or (parsed.netloc.lower() != host.lower() and (origin or "").lower() != web_origin)
+            or not csrf or not cookie
             or not hmac.compare_digest(csrf, cookie)):
         raise AuthConfigError("csrf")
 

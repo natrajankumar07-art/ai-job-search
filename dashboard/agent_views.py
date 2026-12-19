@@ -50,13 +50,17 @@ def select(name, options, chosen, label) -> str:
     return f'<label>{e(label.capitalize())}<select name="{e(name)}">{opts}</select></label>'
 
 
+def reasons(removed) -> str:
+    return "<br>".join(f'You excluded "{e(r["phrase"])}": {e(r["reason"])}' for r in removed["reasons"])
+
+
 def agent_page(run: dict | None, csrf: str, decisions) -> str:
     r = run or {"goal": "", "q": "", "location": "", "employment_type": ""}
     body = ("<h1>Job search agent</h1><p class=sub>Goal in, ranked and explained recommendations out; "
             "nothing happens outside this page until you approve it.</p>" + BANNER)
     body += f"""<form class=agentform method=get action="/agent">
-<label class=wide>Job-search goal<input name=goal maxlength={agent.MAX_GOAL} value="{e(r['goal'])}"
- placeholder="e.g. AI strategy or agentic AI roles in Dubai, full-time"></label>
+<label class=wide>Job-search goal<textarea name=goal rows=3
+ placeholder="e.g. AI strategy or agentic AI roles in Dubai, full-time">{e(r['goal'])}</textarea></label>
 <label>Title or company<input name=q maxlength=80 value="{e(r['q'])}"></label>
 {select('location', agent.LOCATIONS, r['location'], 'location')}
 {select('type', agent.EMPLOYMENT_TYPES, r['employment_type'], 'employment type')}
@@ -94,6 +98,9 @@ def agent_page(run: dict | None, csrf: str, decisions) -> str:
         ["Rank", "Score", "Recommendation", "Job", "Company", "Location", "Type", "Required met", "Missing",
          "Why", "Your decision"], rows, "No synthetic job matched this search. Clear a filter or an exclusion and run again.")
 
+    body += "<h2>Excluded jobs</h2>" + table(["Job", "Company", "Why it was excluded"], [
+        [e(x["job"]["title"]), e(x["job"]["company"]), reasons(x)] for x in run["removed"]],
+        "No job was removed by an exclusion.")
     body += pipeline_section(res, decisions) + summary(run, decisions, waiting) + candidate_card() + method_card()
     return page("Job search agent", body, "/agent")
 

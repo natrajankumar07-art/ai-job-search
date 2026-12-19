@@ -1,0 +1,26 @@
+PASS  agent refuses a caller who is not signed in
+PASS  candidate-one: register, activate, sign in
+PASS  candidate-two: register, activate, sign in
+PASS  without a saved profile the agent does not score
+PASS  both candidates save a profile
+PASS  agent run: 10 ranked, 1 excluded
+      exclusion 'sales': removed 1
+      exclusion 'night shifts': cannot be checked, user is told
+      100  Strong match: AI Transformation Manager | missing: none
+      100  Strong match: Founder's Office Associate, AI Ventures | missing: none
+      100  Strong match: AI Sales Transformation Manager | missing: none
+PASS  the second candidate is scored on their own profile: Machine Learning Engineer
+PASS  location and type filters
+PASS  approve the top match: Simulated: an application draft for this job would now be queued. Nothing was sent, submitted or written; no external system was contacted.
+PASS  decline the second
+PASS  a weak match cannot be approved
+PASS  decision history, with audit numbers: [3, 2]
+PASS  the full audit log is closed to a candidate
+PASS  as organization admin: audit events recorded
+PASS  audit chain verifies
+PASS  the other account sees none of it
+PASS  the other account cannot name this organization
+PASS  a forged CSRF token is refused
+PASS  another website is refused
+PASS  sign out
+PASS  the session is dead after sign-out

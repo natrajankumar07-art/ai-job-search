@@ -205,6 +205,9 @@ class FitEvaluation:
 
 
 def minimal_profile(profile: dict) -> dict:
+    # The workspace's profile form saves these under its own names; a field already present wins.
+    profile = {"location_preferences": profile.get("locations"),
+               "career_goals": {k: profile[k] for k in ("target_roles", "objectives") if profile.get(k)}, **profile}
     return {k: profile[k] for k in PROFILE_FIELDS if profile.get(k) not in (None, "", [], {})}
 
 

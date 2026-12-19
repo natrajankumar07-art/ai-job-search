@@ -68,6 +68,7 @@ CANCEL_ROUTE = re.compile(r"^/requests/(req_[0-9a-f]{16})/cancel$")
 AGENT_JOB_ROUTE = re.compile(r"^/agent/job/(j[0-9]{2})$")
 FORM_TYPE = "application/x-www-form-urlencoded"
 BODY_MAX = 4096
+DECISION_BODY_MAX = 16384  # a full-length goal travels in the agent's decision form
 
 
 SESSION_SECONDS = 8 * 3600
@@ -226,13 +227,13 @@ def make_handler(workspace: services.Workspace, auth: Auth, port_ref: list, time
                 sys.stderr.write(f"dashboard error: {type(exc).__name__}\n")
                 self._send(500, "Internal error", "text/plain; charset=utf-8")
 
-        def _form(self) -> dict | None:
+        def _form(self, limit: int = BODY_MAX) -> dict | None:
             ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
             try:
                 length = int(self.headers.get("Content-Length", ""))
             except ValueError:
                 return None
-            if ctype != FORM_TYPE or not 0 < length <= BODY_MAX:
+            if ctype != FORM_TYPE or not 0 < length <= limit:
                 return None
             try:
                 raw = self.rfile.read(length)
@@ -261,7 +262,7 @@ def make_handler(workspace: services.Workspace, auth: Auth, port_ref: list, time
             cancel = CANCEL_ROUTE.match(path)
             if path not in ("/requests/new", "/agent/decide") and not cancel:
                 return self._send(404, views.not_found())
-            form = self._form()
+            form = self._form(DECISION_BODY_MAX if path == "/agent/decide" else BODY_MAX)
             if form is None:
                 return self._send(400, "Bad form", "text/plain; charset=utf-8")
             if not hmac.compare_digest(form.get("csrf", "").encode(), csrf.encode()):

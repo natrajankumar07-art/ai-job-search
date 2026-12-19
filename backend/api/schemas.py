@@ -8,6 +8,8 @@ from typing import Literal, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from backend.app import discovery
+
 URL = r"^https?://[^\s]{1,2000}$"
 MEDIA_TYPES = Literal["application/pdf", "text/plain", "text/markdown", "application/x-tex",
                       "application/vnd.openxmlformats-officedocument.wordprocessingml.document"]
@@ -33,6 +35,38 @@ class Login(Body):
 
 class Activate(Body):
     token: str = Field(min_length=32, max_length=200)
+
+
+class AgentRun(Body):
+    goal: str = Field(default="", max_length=4000)
+    q: str = Field(default="", max_length=80)
+    location: str = Field(default="", max_length=80)
+    employment_type: str = Field(default="", max_length=80)
+
+
+class DiscoveryRun(Body):
+    boards: list[str] = Field(min_length=1, max_length=discovery.MAX_BOARDS)
+    titles: list[str] = Field(default_factory=list, max_length=10)
+    locations: list[str] = Field(default_factory=list, max_length=10)
+
+    @field_validator("boards")
+    @classmethod
+    def _boards(cls, v):
+        if any(b not in discovery.BOARDS for b in v):
+            raise ValueError("unknown job board")
+        return list(dict.fromkeys(v))
+
+    @field_validator("titles", "locations")
+    @classmethod
+    def _short(cls, v):
+        if any(len(x) > 80 for x in v):
+            raise ValueError("each entry must be at most 80 characters")
+        return v
+
+
+class AgentDecision(Body):
+    job_id: str = Field(pattern=r"^j[0-9]{2}$")
+    decision: Literal["approved", "declined"]
 
 
 class RoleUpdate(Body):

@@ -228,6 +228,22 @@ counting confirmed spend plus open reservations. A flagged posting is refused (4
 unless `allow_flagged` is set after a person has read the findings. The worker has no
 model provider unless started with `--provider anthropic`.
 
+**Ownership.** Inside an organization, profiles, resumes, evaluations, applications and
+their jobs are visible only to the user who created the profile. This includes owners and
+administrators: the API answers 404, as it does for a missing record. The check is in the
+SQL of `app/repositories.py`; row-level security still enforces only the organization.
+Job postings are shared. An administrator's audit log shows who did what, with
+evaluation scores and record ids, but no profile content.
+
+**Free AI provider.** `--provider groq-free` calls `openai/gpt-oss-120b` on Groq's Free
+plan, with strict JSON output and the same validation, gates and budget steps as any other
+provider. Set `GROQ_API_KEY` and `GROQ_FREE_PLAN=1` in the worker's environment only. The
+second is your confirmation that the account is on the Free plan without a payment method:
+Groq's API does not say, and a paid account would be billed. There is no fallback to
+another model. The quota is small (8,000 tokens a minute), so long postings are refused.
+Set `BACKEND_AI_EVALUATION=1` on the API so that the page offers evaluation. The adapter
+has been tested against fake responses only, not yet against Groq itself.
+
 **Audit.** Each event's hash covers the previous one; `GET /api/v1/audit-events/verify`
 recomputes the chain. The table refuses UPDATE and DELETE. Details carry ids, counts,
 verdicts and short labels only; profile data, posting text, notes, emails, names and
@@ -239,6 +255,7 @@ credentials are dropped or redacted.
 |---|---|
 | `GET /health`, `GET /ready` | Liveness; database and migration check (503 when not ready) |
 | `POST /auth/register`, `/auth/activate`, `/auth/login`, `/auth/logout` | Account lifecycle and browser sessions |
+| `GET /auth/csrf` | The caller's own CSRF token, for pages on `BACKEND_WEB_ORIGIN` |
 | `GET /auth/organizations`, `/me` | Active organizations, caller, organization and roles |
 | `GET /platform/admin`; `POST /platform/users/{id}/status` | Platform admin check; activate/deactivate account |
 | `POST /organizations/{org}/members/{user}/role` | Organization admin role assignment |
@@ -252,6 +269,8 @@ credentials are dropped or redacted.
 | `GET, POST /applications`; `GET /applications/{id}` | Application tracking |
 | `GET, POST /applications/{id}/events` | Status changes and notes |
 | `GET /jobs/{id}` | Background job status |
+| `POST /agent/runs` | Run the Phase 4 agent (`dashboard/agent.py`): synthetic jobs, documented formula, no LLM |
+| `GET, POST /agent/decisions` | The caller's approvals and declines, kept in the audit chain; the action itself is simulated |
 | `GET /usage`; `POST /usage/{id}/reconcile` | Monthly AI usage; reconcile a hold (owner, admin) |
 | `GET /audit-events`; `GET /audit-events/verify` | Audit trail and chain check |
 
@@ -351,6 +370,12 @@ the production API or worker runtime connection. Production must set `BACKEND_EN
 (there is no default: a missing or unknown value refuses to start), `APP_DATABASE_URL`,
 `AUTH_DATABASE_URL` (API), `WORKER_DATABASE_URL` (worker) and `BACKEND_RATE_LIMIT_SECRET`
 (at least 32 random characters). Production cookies are always `Secure`.
+
+To let the website call the API from the browser, set `BACKEND_WEB_ORIGIN` to its one exact
+HTTPS origin (for example `https://www.example.com`); unset, only same-origin pages can.
+Session cookies stay `SameSite=Lax`, so the website and the API must share a registrable
+domain (`www.example.com` and `api.example.com`). A `*.b12sites.com` address cannot use them.
+
 Provision credentials for the three login roles outside the migration process;
 migrations intentionally create no credentials. A login can always change its own
 password in PostgreSQL, so production should authenticate runtime logins by client

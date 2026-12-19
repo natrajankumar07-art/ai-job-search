@@ -257,7 +257,8 @@ class MigrationTests(unittest.TestCase):
             conn.commit()
             self.assertEqual(migrate.migrate(conn), ["0006_tenant_context_integrity", "0007_bound_tenant_capabilities",
                                                     "0008_runtime_login_hardening",
-                                                    "0009_job_update_and_signal_limits"])
+                                                    "0009_job_update_and_signal_limits",
+                                                   "0010_posting_dates"])
         finally:
             if conn is not None:
                 # Keep cluster-wide roles safe even if an assertion fails.
@@ -563,6 +564,97 @@ class ApiResourceTests(PlatformTest):
         self.assert_error(self.api.post("/api/v1/job-postings", headers=self.hb(),
                                         json={"title": "T", "company": "C", "text": POSTING,
                                               "source_id": r.json()["id"]}), 404, "not_found")
+
+
+# --- job-search agent ---------------------------------------------------------------------
+
+class AgentApiTests(PlatformTest):
+    RUNS, DECISIONS = "/api/v1/agent/runs", "/api/v1/agent/decisions"
+
+    STRATEGIST = {"skills": ["AI strategy", "Stakeholder management", "Financial services", "Business case"], "years": 5,
+                  "locations": ["Dubai"], "employment_types": ["Full-time"]}
+    ENGINEER = {"skills": ["python", "PyTorch", "MLOps", "Kubernetes"], "years": 4, "locations": ["Riyadh"]}
+
+    def save(self, data, headers):
+        r = self.api.post("/api/v1/candidate-profiles", headers=headers,
+                          json={"display_name": "Synthetic", "data": data, "is_synthetic": True})
+        self.assertEqual(r.status_code, 201, r.text)
+        return r.json()
+
+    def setUp(self):
+        with self.db.owner() as cur:
+            cur.execute("DELETE FROM candidate_profiles")
+        self.mine = self.save(self.STRATEGIST, self.h())
+
+    def scores(self, headers):
+        r = self.api.post(self.RUNS, headers=headers, json={"goal": ""})
+        self.assertEqual(r.status_code, 200, r.text)
+        return {x["job"]["id"]: x["score"] for x in r.json()["results"]}, r.json()["profile"]
+
+    def test_jobs_are_scored_against_the_callers_own_profile_only(self):
+        self.save(self.ENGINEER, self.hb())
+        a, profile = self.scores(self.h())
+        b, _ = self.scores(self.hb())
+        self.assertEqual((profile["id"], profile["skills"]), (self.mine["id"], self.STRATEGIST["skills"]))
+        self.assertGreater(a["j01"], a["j04"])
+        self.assertGreater(b["j04"], b["j01"])
+        # A colleague in the same organization never gets this user's scores, nor a stand-in.
+        r = self.api.post(self.RUNS, headers=self.h(self.viewer_a), json={"goal": ""})
+        self.assert_error(r, 409, "profile_required")
+        # Editing the profile changes the next run and what may be approved.
+        approve = lambda: self.api.post(self.DECISIONS, headers=self.h(), json={"job_id": "j04", "decision": "approved"}).status_code
+        self.assertEqual(approve(), 409)
+        self.assertEqual(self.api.patch(f"/api/v1/candidate-profiles/{self.mine['id']}", headers=self.h(),
+                                        json={"data": self.ENGINEER}).status_code, 200)
+        self.assertEqual(self.scores(self.h())[0], b)
+        self.assertEqual(approve(), 201)
+
+    def test_an_incomplete_profile_is_refused_not_filled_in(self):
+        for data, lacking in (({}, "skills, years"), ({"skills": ["SQL"], "years": "five"}, "years"),
+                              ({"skills": "SQL", "years": 5}, "skills")):
+            with self.subTest(data=data):
+                self.api.patch(f"/api/v1/candidate-profiles/{self.mine['id']}", headers=self.h(), json={"data": data})
+                r = self.api.post(self.RUNS, headers=self.h(), json={"goal": "AI"})
+                self.assert_error(r, 409, "profile_required")
+                self.assertTrue(r.json()["error"]["message"].endswith(f"needs: {lacking}"), r.text)
+
+    def test_run_returns_the_existing_agents_result_labelled_synthetic(self):
+        from dashboard import agent
+        goal = "AI roles in Dubai. Exclude sales and night shifts"
+        r = self.api.post(self.RUNS, headers=self.h(), json={"goal": goal})
+        self.assertEqual(r.status_code, 200, r.text)
+        got, want = r.json(), agent.run(goal, profile=agent.profile_from(self.STRATEGIST)[0])
+        self.assertEqual((got["synthetic_data"], got["llm_used"], got["actions_simulated"]), (True, False, True))
+        self.assertEqual([(x["job"]["id"], x["score"], x["band"]) for x in got["results"]],
+                         [(x["job"]["id"], x["score"], x["band"]) for x in want["results"]])
+        self.assertEqual(got["exclusions"], want["exclusions"])
+        self.assertEqual(got["filters"]["location"], "")  # a place in the goal is a priority, not a filter
+        self.assertEqual(got["priorities"]["locations"], ["Dubai"])
+        self.assertTrue(all(x["explanation"] for x in got["results"]))
+
+    def test_decisions_persist_in_the_audit_chain_and_stay_in_the_tenant(self):
+        r = self.api.post(self.DECISIONS, headers=self.h(), json={"job_id": "j01", "decision": "approved"})
+        self.assertEqual(r.status_code, 201, r.text)
+        self.assertTrue(r.json()["result"].startswith("Simulated"))
+        self.api.post(self.DECISIONS, headers=self.h(), json={"job_id": "j03", "decision": "declined"})
+        items = self.api.get(self.DECISIONS, headers=self.h()).json()["items"]
+        self.assertEqual([(i["job_id"], i["decision"]) for i in items], [("j03", "declined"), ("j01", "approved")])
+        self.assertEqual(items[1]["title"], "AI Transformation Manager")
+        self.assertEqual(self.api.get(self.DECISIONS, headers=self.hb()).json()["items"], [])
+        self.assertTrue(self.api.get("/api/v1/audit-events/verify", headers=self.h()).json()["ok"])
+        self.assertEqual(self.api.get("/api/v1/applications", headers=self.h()).json()["items"], [])
+
+    def test_refusals(self):
+        approve = {"job_id": "j01", "decision": "approved"}
+        post = lambda path, json, headers: self.api.post(path, headers=headers, json=json).status_code
+        self.assertEqual(post(self.RUNS, {"goal": "AI"}, {}), 401)
+        self.assertEqual(post(self.DECISIONS, approve, {}), 401)
+        self.assertEqual(post(self.DECISIONS, approve, self.h(self.owner_b, self.org_a)), 403)
+        self.assertEqual(post(self.DECISIONS, approve, self.h(self.viewer_a)), 403)  # read-only member
+        self.assertEqual(post(self.DECISIONS, {**approve, "job_id": "j10"}, self.h()), 409)  # weak match
+        self.assertEqual(post(self.DECISIONS, {**approve, "job_id": "j99"}, self.h()), 409)
+        self.assertEqual(post(self.DECISIONS, {**approve, "decision": "submitted"}, self.h()), 422)
+        self.assertEqual(post(self.RUNS, {"goal": "x" * 4001}, self.h()), 422)
 
 
 # --- background jobs ---------------------------------------------------------------------

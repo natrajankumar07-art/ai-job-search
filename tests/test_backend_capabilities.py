@@ -864,7 +864,8 @@ class MigrationUpgradeTests(CapabilityTest):
                     " VALUES (%s,'ingest_posting','k',3,'running','legacy-worker',now()+interval '1 hour')", (org,))
         conn.commit()
         self.assertEqual(migrate.migrate(conn), ["0007_bound_tenant_capabilities", "0008_runtime_login_hardening",
-                                                   "0009_job_update_and_signal_limits"])
+                                                   "0009_job_update_and_signal_limits",
+                                                   "0010_posting_dates"])
         cur.execute("SELECT count(*) FROM auth_tenant_contexts")
         self.assertEqual(cur.fetchone()[0], 0)
         cur.execute("SELECT lease_key_hash FROM background_jobs")
@@ -894,7 +895,8 @@ class MigrationUpgradeTests(CapabilityTest):
         finally:
             with admin.cursor() as cur:
                 cur.execute("ALTER ROLE jobsearch_worker_login RESET work_mem")
-        self.assertEqual(migrate.migrate(conn), ["0008_runtime_login_hardening", "0009_job_update_and_signal_limits"])
+        self.assertEqual(migrate.migrate(conn), ["0008_runtime_login_hardening", "0009_job_update_and_signal_limits",
+                                                   "0010_posting_dates"])
         with admin.cursor() as cur:
             cur.execute("SELECT setconfig FROM pg_db_role_setting WHERE setrole = 'jobsearch_worker_login'::regrole")
             self.assertEqual(cur.fetchall(), [(["track_activities=off"],)])
@@ -913,7 +915,8 @@ class MigrationUpgradeTests(CapabilityTest):
             with admin.cursor() as cur:
                 cur.execute("ALTER ROLE jobsearch_worker_login NOBYPASSRLS")
         self.assertEqual(migrate.migrate(conn), ["0007_bound_tenant_capabilities", "0008_runtime_login_hardening",
-                                                   "0009_job_update_and_signal_limits"])
+                                                   "0009_job_update_and_signal_limits",
+                                                   "0010_posting_dates"])
 
 
 if __name__ == "__main__":

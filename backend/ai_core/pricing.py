@@ -35,6 +35,9 @@ PRICES = {
     # Server-side fallback targets (see FALLBACK_TARGETS).
     "claude-opus-5": Price(input=5.00, output=25.00, cache_read=None),
     "claude-opus-4-8": Price(input=5.00, output=25.00, cache_read=None),
+    # Groq's Free plan: no charge, limited by quota. Only GroqFreeProvider uses this id, and it
+    # starts only when the operator has confirmed the key's account is on that plan.
+    "groq-free/openai/gpt-oss-120b": Price(input=0.0, output=0.0, cache_read=0.0),
 }
 
 # Models the API may rerun a declined request on with `fallbacks: "default"`.
