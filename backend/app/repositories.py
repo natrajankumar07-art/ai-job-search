@@ -36,6 +36,20 @@ def _jsonb(value) -> str:
 
 
 # --- candidate profiles -------------------------------------------------------------
+#
+# Row-level security confines every query to one organization. `owner` narrows it to one
+# person: the user who created the profile, and the evaluations and applications made for
+# it. Every API route passes it, for administrators too. Only the worker, which acts on a
+# job already accepted from its owner, leaves it out.
+
+_OWN_PROFILE = " AND (%s::uuid IS NULL OR created_by = %s::uuid)"
+_OWN_RECORD = f""" AND (%s::uuid IS NULL OR profile_id IN
+                     (SELECT id FROM candidate_profiles WHERE org_id = {ORG} AND created_by = %s::uuid))"""
+
+
+def _own(owner) -> tuple:
+    return (str(owner),) * 2 if owner is not None else (None, None)
+
 
 def create_profile(cur, *, display_name: str, data: dict, is_synthetic: bool, created_by) -> dict:
     # `json` column: stored as given, key order included (see migration 0001).
@@ -45,14 +59,16 @@ def create_profile(cur, *, display_name: str, data: dict, is_synthetic: bool, cr
     return cur.fetchone()
 
 
-def get_profile(cur, profile_id) -> dict | None:
-    cur.execute(f"SELECT {PROFILE_COLS} FROM candidate_profiles WHERE org_id = {ORG} AND id = %s", (profile_id,))
+def get_profile(cur, profile_id, *, owner=None) -> dict | None:
+    cur.execute(f"SELECT {PROFILE_COLS} FROM candidate_profiles WHERE org_id = {ORG} AND id = %s{_OWN_PROFILE}",
+                (profile_id, *_own(owner)))
     return cur.fetchone()
 
 
-def list_profiles(cur, *, limit: int = 50, offset: int = 0) -> list[dict]:
+def list_profiles(cur, *, owner=None, limit: int = 50, offset: int = 0) -> list[dict]:
     cur.execute(f"""SELECT id, display_name, is_synthetic, created_by, created_at, updated_at FROM candidate_profiles
-                    WHERE org_id = {ORG} ORDER BY created_at DESC, id LIMIT %s OFFSET %s""", (limit, offset))
+                    WHERE org_id = {ORG}{_OWN_PROFILE} ORDER BY created_at DESC, id LIMIT %s OFFSET %s""",
+                (*_own(owner), limit, offset))
     return cur.fetchall()
 
 
@@ -63,7 +79,8 @@ def get_own_profile(cur, user_id) -> dict | None:
     return cur.fetchone()
 
 
-def update_profile(cur, profile_id, *, display_name: str | None = None, data: dict | None = None) -> dict | None:
+def update_profile(cur, profile_id, *, display_name: str | None = None, data: dict | None = None,
+                   owner=None) -> dict | None:
     sets, params = [], []
     if display_name is not None:
         sets.append("display_name = %s")
@@ -72,14 +89,16 @@ def update_profile(cur, profile_id, *, display_name: str | None = None, data: di
         sets.append("data = %s::json")
         params.append(_jsonb(data))
     if not sets:
-        return get_profile(cur, profile_id)
+        return get_profile(cur, profile_id, owner=owner)
     cur.execute(f"""UPDATE candidate_profiles SET {', '.join(sets)}, updated_at = now()
-                    WHERE org_id = {ORG} AND id = %s RETURNING {PROFILE_COLS}""", (*params, profile_id))
+                    WHERE org_id = {ORG} AND id = %s{_OWN_PROFILE} RETURNING {PROFILE_COLS}""",
+                (*params, profile_id, *_own(owner)))
     return cur.fetchone()
 
 
-def delete_profile(cur, profile_id) -> bool:
-    cur.execute(f"DELETE FROM candidate_profiles WHERE org_id = {ORG} AND id = %s", (profile_id,))
+def delete_profile(cur, profile_id, *, owner=None) -> bool:
+    cur.execute(f"DELETE FROM candidate_profiles WHERE org_id = {ORG} AND id = %s{_OWN_PROFILE}",
+                (profile_id, *_own(owner)))
     return cur.rowcount == 1
 
 
@@ -186,13 +205,14 @@ def attach_evaluation_job(cur, evaluation_id, job_id) -> None:
     cur.execute(f"UPDATE job_evaluations SET job_id = %s WHERE org_id = {ORG} AND id = %s", (job_id, evaluation_id))
 
 
-def get_evaluation(cur, evaluation_id) -> dict | None:
-    cur.execute(f"SELECT {EVAL_COLS} FROM job_evaluations WHERE org_id = {ORG} AND id = %s", (evaluation_id,))
+def get_evaluation(cur, evaluation_id, *, owner=None) -> dict | None:
+    cur.execute(f"SELECT {EVAL_COLS} FROM job_evaluations WHERE org_id = {ORG} AND id = %s{_OWN_RECORD}",
+                (evaluation_id, *_own(owner)))
     return cur.fetchone()
 
 
-def list_evaluations(cur, *, posting_id=None, limit: int = 50) -> list[dict]:
-    where, params = f"org_id = {ORG}", []
+def list_evaluations(cur, *, owner=None, posting_id=None, limit: int = 50) -> list[dict]:
+    where, params = f"org_id = {ORG}{_OWN_RECORD}", [*_own(owner)]
     if posting_id is not None:
         where += " AND posting_id = %s"
         params.append(posting_id)
@@ -231,14 +251,14 @@ def create_application(cur, *, profile_id, posting_id, status: str, created_by) 
     return app
 
 
-def get_application(cur, application_id, *, for_update: bool = False) -> dict | None:
-    cur.execute(f"SELECT {APP_COLS} FROM applications WHERE org_id = {ORG} AND id = %s"
-                + (" FOR UPDATE" if for_update else ""), (application_id,))
+def get_application(cur, application_id, *, owner=None, for_update: bool = False) -> dict | None:
+    cur.execute(f"SELECT {APP_COLS} FROM applications WHERE org_id = {ORG} AND id = %s{_OWN_RECORD}"
+                + (" FOR UPDATE" if for_update else ""), (application_id, *_own(owner)))
     return cur.fetchone()
 
 
-def list_applications(cur, *, status: str | None = None, limit: int = 50) -> list[dict]:
-    where, params = f"org_id = {ORG}", []
+def list_applications(cur, *, owner=None, status: str | None = None, limit: int = 50) -> list[dict]:
+    where, params = f"org_id = {ORG}{_OWN_RECORD}", [*_own(owner)]
     if status:
         where += " AND status = %s"
         params.append(status)
@@ -301,17 +321,20 @@ def list_discovery_runs(cur, limit: int = 20) -> list[dict]:
     return cur.fetchall()
 
 
-def pipeline_summary(cur) -> dict:
-    """Counts for the dashboard, all from stored rows."""
+def pipeline_summary(cur, owner) -> dict:
+    """Counts for one person's dashboard, all from stored rows. Postings are shared by the organization."""
     cur.execute(f"""SELECT (SELECT count(*) FROM job_postings WHERE org_id = {ORG}) AS jobs_discovered,
-                           (SELECT count(*) FROM job_evaluations WHERE org_id = {ORG} AND status = 'completed') AS ai_evaluations""")
+                           (SELECT count(*) FROM job_evaluations WHERE org_id = {ORG} AND status = 'completed'
+                                   {_OWN_RECORD}) AS ai_evaluations""", _own(owner))
     out = dict(cur.fetchone())
-    cur.execute(f"SELECT status, count(*) AS n FROM applications WHERE org_id = {ORG} GROUP BY status")
+    cur.execute(f"SELECT status, count(*) AS n FROM applications WHERE org_id = {ORG}{_OWN_RECORD} GROUP BY status",
+                _own(owner))
     out["applications"] = {r["status"]: r["n"] for r in cur.fetchall()}
     cur.execute(f"""SELECT a.id, p.title, p.company, a.updated_at FROM applications a
                       JOIN job_postings p ON p.org_id = a.org_id AND p.id = a.posting_id
                      WHERE a.org_id = {ORG} AND a.status = 'applied' AND a.updated_at < now() - interval '7 days'
-                     ORDER BY a.updated_at LIMIT 20""")
+                       {_OWN_RECORD}
+                     ORDER BY a.updated_at LIMIT 20""", _own(owner))
     out["follow_ups"] = [dict(r) for r in cur.fetchall()]
     return out
 

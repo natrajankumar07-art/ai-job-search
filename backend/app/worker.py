@@ -5,7 +5,7 @@
 
 Evaluations need a model provider. None is configured by default, so evaluation jobs
 fail with "no AI provider configured" and nothing is called or billed. A live provider
-is opt-in (--provider anthropic) and every call goes through the AI core's budget plus
+is opt-in (--provider groq-free, or the billed --provider anthropic) and every call goes through the AI core's budget plus
 the organization's monthly budget. Tests pass a RecordedProvider or a fake client.
 
 Handlers re-load everything from the database inside the job's tenant transaction;
@@ -23,7 +23,8 @@ import time
 import uuid
 from dataclasses import dataclass, field
 
-from backend.ai_core.provider import Budget, BudgetExceeded, ProviderError, RecordedProvider, possible_models
+from backend.ai_core.provider import (Budget, BudgetExceeded, GroqFreeProvider, ProviderError, RecordedProvider,
+                                      possible_models)
 from backend.ai_core.tasks import evaluate_fit
 
 from . import audit, jobs, repositories as repo, services, usage
@@ -129,7 +130,8 @@ class Worker:
         outcome, result, error = None, None, None
         try:
             outcome, result = evaluate_fit.run(self.provider, profile["data"], posting["cleaned_text"],
-                                               budget=budget, allow_flagged=evaluation["allow_flagged"])
+                                               budget=budget, allow_flagged=evaluation["allow_flagged"],
+                                               **self._settings())
         except (ProviderError, evaluate_fit.TaskError) as exc:  # PostingNeedsReview is a TaskError
             error = exc
 
@@ -161,6 +163,11 @@ class Worker:
         return {"evaluation_id": str(evaluation["id"]), "overall": outcome.overall, "band": outcome.band,
                 "recorded": result.recorded}
 
+    def _settings(self) -> dict:
+        """The model and effort of a provider that serves only its own; otherwise the task's defaults."""
+        return {"model": self.provider.model, "effort": self.provider.effort} \
+            if isinstance(self.provider, GroqFreeProvider) else {}
+
     def _prepare_evaluation(self, cur, org, job, evaluation):
         """Inside the first transaction: load inputs, check budgets, reserve the worst
         case. Returns (failure, prepared); on failure the evaluation is already marked."""
@@ -179,7 +186,7 @@ class Worker:
         if self.provider is None:
             self._finish(cur, org, evaluation, "failed", {"kind": "no_provider"})
             return JobError("no AI provider configured", retryable=False, details={"kind": "no_provider"}), None
-        request = evaluate_fit.build_request(profile["data"], posting["cleaned_text"])
+        request = evaluate_fit.build_request(profile["data"], posting["cleaned_text"], **self._settings())
         models = possible_models(self.provider, request)
         worst = Budget.worst_case(request, models)
         live = not isinstance(self.provider, RecordedProvider)
@@ -199,7 +206,8 @@ class Worker:
         usage_row = usage.begin_call(cur, worst_case_usd=worst, evaluation_id=evaluation["id"],
                                      job_id=job["id"], model=request.model)
         # The in-process Budget allows exactly this one call at its worst case.
-        return None, (profile, posting, Budget(worst), usage_row, True)
+        # A free model's is zero, which Budget does not accept as a limit.
+        return None, (profile, posting, Budget(worst or 0.000001), usage_row, True)
 
     def _finish(self, cur, org, evaluation, status: str, error: dict) -> None:
         repo.finish_evaluation(cur, evaluation["id"], status=status, error=error)
@@ -248,8 +256,8 @@ def main(argv=None) -> int:
     mode.add_argument("--once", action="store_true")
     mode.add_argument("--loop", action="store_true")
     ap.add_argument("--idle", type=float, default=5.0, help="seconds to wait when the queue is empty")
-    ap.add_argument("--provider", choices=["none", "anthropic"], default="none",
-                    help="anthropic makes live, billed calls; none refuses evaluation jobs")
+    ap.add_argument("--provider", choices=["none", "groq-free", "anthropic"], default="none",
+                    help="groq-free makes live calls on Groq's Free plan; anthropic makes live, billed calls; none refuses evaluation jobs")
     args = ap.parse_args(argv)
     environment = backend_environment()
     url = os.environ.get("APP_DATABASE_URL")
@@ -269,6 +277,12 @@ def main(argv=None) -> int:
     if args.provider == "anthropic":
         from backend.ai_core.provider import AnthropicProvider  # noqa: PLC0415
         provider = AnthropicProvider()
+    elif args.provider == "groq-free":
+        try:
+            provider = GroqFreeProvider()
+        except ProviderError as exc:
+            print(exc, file=sys.stderr)
+            return 2
     worker = Worker(Database(url, worker_dsn=worker_url, verify_logins=True), provider=provider)
     if args.once:
         print(worker.run_once() or "no job due")

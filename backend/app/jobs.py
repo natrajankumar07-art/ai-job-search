@@ -58,8 +58,11 @@ def enqueue(cur, kind: str, *, payload: dict, idempotency_key: str, created_by=N
     return cur.fetchone(), False
 
 
-def get_job(cur, job_id) -> dict | None:
-    cur.execute(f"SELECT {JOB_COLS} FROM background_jobs WHERE org_id = app_current_org() AND id = %s", (job_id,))
+def get_job(cur, job_id, *, owner=None) -> dict | None:
+    """With an owner, only a job that user started: a job's result can carry their evaluation's score."""
+    cur.execute(f"""SELECT {JOB_COLS} FROM background_jobs WHERE org_id = app_current_org() AND id = %s
+                    AND (%s::uuid IS NULL OR created_by = %s::uuid)""",
+                (job_id, *((str(owner),) * 2 if owner is not None else (None, None))))
     return cur.fetchone()
 
 

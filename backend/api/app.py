@@ -464,14 +464,14 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
         p = reader(request, {"candidate", "organization_admin"})
         limit, offset = query_int(request, "limit", 50, 1, 100), query_int(request, "offset", 0, 0, 100_000)
         with db.tenant(p.org_id, p.tenant_grant) as cur:
-            return JSON({"items": repo.list_profiles(cur, limit=limit, offset=offset)})
+            return JSON({"items": repo.list_profiles(cur, owner=p.user_id, limit=limit, offset=offset)})
 
     async def profile(request):
         pid = path_uuid(request, "profile_id")
         if request.method == "GET":
             p = reader(request, {"candidate", "organization_admin"})
             with db.tenant(p.org_id, p.tenant_grant) as cur:
-                row = repo.get_profile(cur, pid)
+                row = repo.get_profile(cur, pid, owner=p.user_id)
             if row is None:
                 raise not_found("candidate profile")
             return JSON(row)
@@ -479,7 +479,8 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
         if request.method == "PATCH":
             data = await body(request, schemas.ProfileUpdate)
             with db.tenant(p.org_id, p.tenant_grant) as cur:
-                row = repo.update_profile(cur, pid, display_name=data.display_name, data=data.data)
+                row = repo.update_profile(cur, pid, display_name=data.display_name, data=data.data,
+                                          owner=p.user_id)
                 if row is not None:
                     audit.append(cur, p.org_id, "profile.updated", actor_kind="user", actor_user_id=p.user_id,
                                  target_type="candidate_profile", target_id=pid,
@@ -489,7 +490,7 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
                 raise not_found("candidate profile")
             return JSON(row)
         with db.tenant(p.org_id, p.tenant_grant) as cur:  # DELETE
-            deleted = repo.delete_profile(cur, pid)
+            deleted = repo.delete_profile(cur, pid, owner=p.user_id)
             if deleted:
                 audit.append(cur, p.org_id, "profile.deleted", actor_kind="user", actor_user_id=p.user_id,
                              target_type="candidate_profile", target_id=pid)
@@ -503,7 +504,7 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
             p = writer(request, {"candidate", "organization_admin"})
             data = await body(request, schemas.ResumeCreate)
             with db.tenant(p.org_id, p.tenant_grant) as cur:
-                if repo.get_profile(cur, pid) is None:
+                if repo.get_profile(cur, pid, owner=p.user_id) is None:
                     raise not_found("candidate profile")
                 row = repo.create_resume(cur, pid, filename=data.filename, media_type=data.media_type,
                                          byte_size=data.byte_size, sha256=data.sha256)
@@ -514,7 +515,7 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
             return JSON(row, status_code=201)
         p = reader(request, {"candidate", "organization_admin"})
         with db.tenant(p.org_id, p.tenant_grant) as cur:
-            if repo.get_profile(cur, pid) is None:
+            if repo.get_profile(cur, pid, owner=p.user_id) is None:
                 raise not_found("candidate profile")
             return JSON({"items": repo.list_resumes(cur, pid)})
 
@@ -576,7 +577,7 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
             p = writer(request, {"candidate", "organization_admin"})
             data = await body(request, schemas.EvaluationCreate)
             key = request.headers.get("idempotency-key") or str(uuid.uuid4())
-            if len(key) > 200:
+            if len(key) > 160:  # stored with the user's id in front, 200 at most
                 raise ApiError(422, "validation_error", "Idempotency-Key is too long")
             with db.tenant(p.org_id, p.tenant_grant) as cur:
                 evaluation, job, created = services.request_evaluation(
@@ -592,13 +593,13 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
         except ValueError:
             raise ApiError(422, "validation_error", "posting_id must be a UUID") from None
         with db.tenant(p.org_id, p.tenant_grant) as cur:
-            return JSON({"items": repo.list_evaluations(cur, posting_id=posting_uuid)})
+            return JSON({"items": repo.list_evaluations(cur, owner=p.user_id, posting_id=posting_uuid)})
 
     async def evaluation(request):
         eid = path_uuid(request, "evaluation_id")
         p = reader(request, {"candidate", "organization_admin"})
         with db.tenant(p.org_id, p.tenant_grant) as cur:
-            row = repo.get_evaluation(cur, eid)
+            row = repo.get_evaluation(cur, eid, owner=p.user_id)
         if row is None:
             raise not_found("evaluation")
         return JSON(row)
@@ -609,7 +610,8 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
             p = writer(request, {"candidate", "organization_admin"})
             data = await body(request, schemas.ApplicationCreate)
             with db.tenant(p.org_id, p.tenant_grant) as cur:
-                if repo.get_profile(cur, data.profile_id) is None or repo.get_posting(cur, data.posting_id) is None:
+                if repo.get_profile(cur, data.profile_id, owner=p.user_id) is None \
+                        or repo.get_posting(cur, data.posting_id) is None:
                     raise not_found("candidate profile or job posting")
                 row = repo.create_application(cur, profile_id=data.profile_id, posting_id=data.posting_id,
                                               status=data.status, created_by=p.user_id)
@@ -621,13 +623,13 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
         if status is not None and status not in repo.APPLICATION_STATUSES:
             raise ApiError(422, "validation_error", "unknown status")
         with db.tenant(p.org_id, p.tenant_grant) as cur:
-            return JSON({"items": repo.list_applications(cur, status=status)})
+            return JSON({"items": repo.list_applications(cur, owner=p.user_id, status=status)})
 
     async def application(request):
         aid = path_uuid(request, "application_id")
         p = reader(request, {"candidate", "organization_admin"})
         with db.tenant(p.org_id, p.tenant_grant) as cur:
-            row = repo.get_application(cur, aid)
+            row = repo.get_application(cur, aid, owner=p.user_id)
         if row is None:
             raise not_found("application")
         return JSON(row)
@@ -642,7 +644,7 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
             if data.event_type == "note" and not data.note:
                 raise ApiError(422, "validation_error", "note needs note text")
             with db.tenant(p.org_id, p.tenant_grant) as cur:
-                app_row = repo.get_application(cur, aid)
+                app_row = repo.get_application(cur, aid, owner=p.user_id)
                 if app_row is None:
                     raise not_found("application")
                 if data.event_type == "status_change":
@@ -660,7 +662,7 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
             return JSON({"application": app_row, "events": events}, status_code=201)
         p = reader(request, {"candidate", "organization_admin"})
         with db.tenant(p.org_id, p.tenant_grant) as cur:
-            if repo.get_application(cur, aid) is None:
+            if repo.get_application(cur, aid, owner=p.user_id) is None:
                 raise not_found("application")
             return JSON({"items": repo.list_application_events(cur, aid)})
 
@@ -669,7 +671,7 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
         jid = path_uuid(request, "job_id")
         p = reader(request, {"candidate", "recruiter", "organization_admin"})
         with db.tenant(p.org_id, p.tenant_grant) as cur:
-            row = jobs.get_job(cur, jid)
+            row = jobs.get_job(cur, jid, owner=p.user_id)
         if row is None:
             raise not_found("job")
         return JSON(jobs.public_view(row))
@@ -788,7 +790,7 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
     async def dashboard(request):
         p = reader(request, {"candidate", "organization_admin"})
         with db.tenant(p.org_id, p.tenant_grant) as cur:
-            out = repo.pipeline_summary(cur)
+            out = repo.pipeline_summary(cur, p.user_id)
             row = repo.get_own_profile(cur, p.user_id)
         data = row["data"] if row else {}
         wanted = ("headline", "summary", "years", "skills", "experience", "education", "target_roles", "locations",

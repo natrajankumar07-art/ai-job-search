@@ -51,6 +51,8 @@ def request_evaluation(cur, org_id, *, profile_id, posting_id, allow_flagged: bo
                        idempotency_key: str, actor_user_id) -> tuple[dict, dict, bool]:
     """Create a pending evaluation and queue it. The same idempotency key returns the
     first request's evaluation and job. Returns (evaluation, job, created)."""
+    # A key belongs to the person who sent it: a colleague reusing one must not get this evaluation back.
+    idempotency_key = f"{actor_user_id}:{idempotency_key}"
     cur.execute("SELECT app_tenant_lock('evaluate', %s)", (idempotency_key,))
     cur.execute("""SELECT id FROM background_jobs WHERE org_id = app_current_org() AND kind = 'evaluate_fit'
                    AND idempotency_key = %s""", (idempotency_key,))
@@ -59,7 +61,7 @@ def request_evaluation(cur, org_id, *, profile_id, posting_id, allow_flagged: bo
         job = jobs.get_job(cur, found["id"])
         evaluation = repo.get_evaluation(cur, job["payload"]["evaluation_id"])
         return evaluation, job, False
-    profile = repo.get_profile(cur, profile_id)
+    profile = repo.get_profile(cur, profile_id, owner=actor_user_id)
     posting = repo.get_posting(cur, posting_id)
     if profile is None or posting is None:
         raise ServiceError("not_found", "candidate profile or job posting not found", status=404)

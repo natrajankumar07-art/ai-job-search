@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -73,6 +74,7 @@ _SECRET_PATTERNS = (
     re.compile(r"(?i)\b(x-api-key|api[_-]?key|authorization|auth[_-]?token|access[_-]?token|refresh[_-]?token)"
                r"(\s*[:=]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;]+)"),
     re.compile(r"(?i)(https?://)[^/\s:@]+:[^/\s@]+@"),  # user:password@ in a URL (e.g. a proxy)
+    re.compile(r"gsk_[A-Za-z0-9]+"),
 )
 _MAX_DETAIL = 300
 
@@ -84,6 +86,7 @@ def redact(text: object) -> str:
     out = _SECRET_PATTERNS[1].sub("Bearer [REDACTED]", out)
     out = _SECRET_PATTERNS[2].sub(lambda m: f"{m.group(1)}{m.group(2)}[REDACTED]", out)
     out = _SECRET_PATTERNS[3].sub(r"\1[REDACTED]@", out)
+    out = _SECRET_PATTERNS[4].sub("gsk_[REDACTED]", out)
     return out if len(out) <= _MAX_DETAIL else out[:_MAX_DETAIL] + "..."
 
 
@@ -519,6 +522,81 @@ class AnthropicProvider:
             request_id=getattr(response, "_request_id", None),
             request_sha256=request_fingerprint(request),
         )
+
+
+class GroqFreeProvider:
+    """Calls an open-weight model on Groq's Free plan, through its OpenAI-compatible API.
+
+    One complete() is one HTTP request: no retries, no redirects (the key must not travel)
+    and no other model to fall back to. Groq's API does not say which plan a key is on, so
+    the operator confirms it with GROQ_FREE_PLAN=1; a paid account would be billed.
+    """
+
+    URL = "https://api.groq.com/openai/v1/chat/completions"
+    PREFIX = "groq-free/"
+    model = "groq-free/openai/gpt-oss-120b"
+    effort = "low"  # reasoning counts against the same small per-minute token quota
+    TOKENS_PER_MINUTE = 8000  # prompt and completion together
+    MIN_ANSWER_TOKENS = 2500
+
+    def __init__(self, *, environ=os.environ, post=None):
+        self._key = environ.get("GROQ_API_KEY", "").strip()
+        if not self._key:
+            raise ProviderError("GROQ_API_KEY is not set", billed=False)
+        if environ.get("GROQ_FREE_PLAN") != "1":
+            raise ProviderError("set GROQ_FREE_PLAN=1 to confirm the key's account is on Groq's Free plan "
+                                "with no payment method", billed=False)
+        if post is None:
+            import httpx  # noqa: PLC0415
+            post = httpx.post
+        self._post = post
+
+    def _fail(self, kind: str, message: str, *, billed=False, cls=ProviderError, **extra):
+        message = redact(message)
+        raise cls(message, billed=billed, diagnostics={"kind": kind, "message": message, **extra})
+
+    def complete(self, request: ModelRequest) -> ModelResult:
+        if not request.model.startswith(self.PREFIX):
+            self._fail("unsupported_model", f"{request.model} is not a Groq Free plan model")
+        prompt_tokens = (len(request.system) + len(request.user) + len(json.dumps(request.schema))) // 4
+        room = self.TOKENS_PER_MINUTE - prompt_tokens - 200
+        if room < self.MIN_ANSWER_TOKENS:
+            self._fail("too_long", "the profile and posting are too long for Groq's Free plan token limit")
+        body = {"model": request.model.removeprefix(self.PREFIX),
+                "messages": [{"role": "system", "content": request.system},
+                             {"role": "user", "content": request.user}],
+                "max_completion_tokens": min(request.max_tokens, room),
+                "reasoning_effort": request.effort,
+                "response_format": {"type": "json_schema", "json_schema": {
+                    "name": request.task, "strict": True, "schema": request.schema}}}
+        try:
+            r = self._post(self.URL, json=body, timeout=120, follow_redirects=False,
+                           headers={"authorization": f"Bearer {self._key}", "user-agent": "ai-job-search"})
+        except Exception as exc:  # no answer: the request may or may not have run
+            self._fail("connection", f"Groq could not be reached ({type(exc).__name__})", billed=None)
+        if r.status_code == 429:
+            wait = r.headers.get("retry-after", "")
+            self._fail("rate_limit", "Groq's Free plan limit is reached"
+                       + (f"; try again in {wait} seconds" if wait.isdigit() else ""), status=429)
+        if r.status_code != 200:
+            kind = {401: "authentication", 403: "permission", 404: "model_unavailable"}.get(r.status_code, "status")
+            self._fail(kind, f"Groq refused the request (HTTP {r.status_code})", status=r.status_code)
+        try:
+            doc = r.json()
+            choice, used = doc["choices"][0], doc.get("usage") or {}
+            message, stop = choice["message"], choice.get("finish_reason")
+            usage = Usage(input_tokens=int(used.get("prompt_tokens") or 0),
+                          output_tokens=int(used.get("completion_tokens") or 0))
+            served_by = self.PREFIX + str(doc.get("model") or body["model"])
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            self._fail("bad_response", "Groq's response could not be read")
+        if message.get("refusal"):
+            self._fail("refusal", "the model declined the request", cls=ModelRefused)
+        if stop == "length":
+            self._fail("truncated", "the answer did not fit in Groq's Free plan token limit", cls=ModelTruncated)
+        return ModelResult(data=parse_json_text(message.get("content") or ""), requested_model=request.model,
+                           served_by=served_by, prompt_version=request.prompt_version, usage=usage, cost_usd=0.0,
+                           request_id=doc.get("id"), request_sha256=request_fingerprint(request))
 
 
 class RecordedProvider:

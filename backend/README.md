@@ -228,6 +228,22 @@ counting confirmed spend plus open reservations. A flagged posting is refused (4
 unless `allow_flagged` is set after a person has read the findings. The worker has no
 model provider unless started with `--provider anthropic`.
 
+**Ownership.** Inside an organization, profiles, resumes, evaluations, applications and
+their jobs are visible only to the user who created the profile. This includes owners and
+administrators: the API answers 404, as it does for a missing record. The check is in the
+SQL of `app/repositories.py`; row-level security still enforces only the organization.
+Job postings are shared. An administrator's audit log shows who did what, with
+evaluation scores and record ids, but no profile content.
+
+**Free AI provider.** `--provider groq-free` calls `openai/gpt-oss-120b` on Groq's Free
+plan, with strict JSON output and the same validation, gates and budget steps as any other
+provider. Set `GROQ_API_KEY` and `GROQ_FREE_PLAN=1` in the worker's environment only. The
+second is your confirmation that the account is on the Free plan without a payment method:
+Groq's API does not say, and a paid account would be billed. There is no fallback to
+another model. The quota is small (8,000 tokens a minute), so long postings are refused.
+Set `BACKEND_AI_EVALUATION=1` on the API so that the page offers evaluation. The adapter
+has been tested against fake responses only, not yet against Groq itself.
+
 **Audit.** Each event's hash covers the previous one; `GET /api/v1/audit-events/verify`
 recomputes the chain. The table refuses UPDATE and DELETE. Details carry ids, counts,
 verdicts and short labels only; profile data, posting text, notes, emails, names and

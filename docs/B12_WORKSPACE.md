@@ -54,9 +54,13 @@ Read for ideas only; no code was copied. Both are MIT licensed.
 CV file upload and extraction, CV and cover-letter drafting, ATS checks, interview preparation, rejecting a live job,
 email reminders. The Claude Code commands still do most of these locally.
 
-Members of one organization can read and edit each other's candidate profiles through the API. Each registered user
-gets their own organization, so this matters only once people share one. Decide the rule before offering shared workspaces.
+Members of one organization cannot open each other's profiles, evaluations or applications; administrators cannot either.
+The rule is enforced in the API's queries. Row-level security in the database still separates organizations only.
 
+## Status
+
+The `/app/` page is saved as a draft in B12 and is not published. The public site is not connected to the API. Connecting
+it needs a domain and hosting, which are on hold.
 ## Run it locally
 
 `python3 dashboard/workspace.py --web-origin http://127.0.0.1:4321` starts the API with synthetic accounts and a throwaway
