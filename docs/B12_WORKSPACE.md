@@ -81,5 +81,11 @@ cd b12/local && npm install && echo "PUBLIC_API_BASE=http://127.0.0.1:8770" > .e
 Open http://127.0.0.1:4321, sign in, save your profile, search the job boards on Jobs, then Evaluate with AI.
 The Agent and Approvals tabs still run on the synthetic catalogue in `dashboard/agent.py` and say so.
 
+The launcher supervises the worker: it restarts it up to 3 times in 5 minutes. After that, `GET /api/v1/ready` returns
+503 with `"checks": {"worker": false}`, Evaluate with AI is refused with a `worker_unavailable` error, and a queued
+evaluation the page is waiting on is reported as stuck. Queued evaluations stay in the database and run after a restart.
+The database socket folder (`~/.ai-job-search/pg` by default) must belong to you; the launcher sets it to 700 on every
+start and creates the socket owner-only. Tests: `python3 -B -m unittest tests.test_local_stack`.
+
 `python3 dashboard/workspace.py --web-origin http://127.0.0.1:4321` is the older prototype: synthetic accounts and a
 throwaway database.
