@@ -1,9 +1,10 @@
 """HTTP API, version 1.
 
-    DATABASE_URL=... BACKEND_DEV_AUTH=1 python3 -m uvicorn backend.api.app:app --port 8000
+    BACKEND_ENV=development BACKEND_DEV_AUTH=1 APP_DATABASE_URL=... AUTH_DATABASE_URL=... \
+        python3 -m uvicorn backend.api.app:app --port 8000
 
 Every tenant route resolves a Principal (user, organization, role) and runs inside
-Database.tenant(org_id), so row-level security confines it to that organization. Data
+Database.tenant(org_id, session grant), so row-level security confines it to that organization. Data
 of another organization answers 404, exactly like data that does not exist.
 
 Errors always have one shape: {"error": {"code", "message", "details"}}.
@@ -15,23 +16,31 @@ from __future__ import annotations
 
 import datetime as dt
 import decimal
+import hashlib
+import hmac
 import json
 import logging
 import os
+import secrets
 import uuid
 
 from pydantic import ValidationError
 from starlette.applications import Starlette
 from starlette.exceptions import HTTPException
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import JSONResponse, Response, RedirectResponse
+from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.routing import Route
 
 from backend.app import audit, jobs, repositories as repo, services, usage
+from backend.app.db import SessionGrant, TenantRequired
+from backend.app.environment import backend_environment, is_local
 from backend.db.migrate import head_version
 
 from . import schemas
-from .auth import Authenticator, AuthConfigError, DevHeaderAuthenticator, Principal
+from .auth import (Authenticator, AuthConfigError, DevHeaderAuthenticator, Principal,
+                   OIDCAuthenticator, PostgresLoginLimiter, SessionAuthenticator, hash_password, verify_password,
+                   new_session_token, session_digest, require_csrf)
 
 log = logging.getLogger("backend.api")
 MAX_BODY_BYTES = 1_000_000
@@ -113,7 +122,176 @@ def query_int(request: Request, name: str, default: int, lo: int, hi: int) -> in
 
 # --- application ----------------------------------------------------------------------
 
-def create_app(db, *, authenticator: Authenticator | None = None) -> Starlette:
+def create_app(db, *, authenticator: Authenticator | None = None, environment: str | None = None,
+               password_registration: bool | None = None) -> Starlette:
+    # Resolved once, explicitly: a missing BACKEND_ENV refuses to build the app.
+    environment = backend_environment({"BACKEND_ENV": environment} if environment else None)
+    production = environment == "production"
+    if password_registration is None:
+        password_registration = os.environ.get("BACKEND_PASSWORD_REGISTRATION") == "1"
+    # Password self-registration has no verification email provider yet: never in
+    # production, and only with an explicit opt-in elsewhere.
+    password_registration = bool(password_registration) and is_local(environment)
+    login_limiter = PostgresLoginLimiter(db)
+    dummy_hash = hash_password("not-a-real-password")
+    oidc = authenticator if isinstance(authenticator, OIDCAuthenticator) else None
+
+    def issue_cookies(response, token, csrf):
+        secure = production
+        response.set_cookie("session", token, httponly=True, secure=secure, samesite="lax", path="/api/v1", max_age=43200)
+        response.set_cookie("csrf_token", csrf, httponly=False, secure=secure, samesite="lax", path="/api/v1", max_age=43200)
+        return response
+
+    async def register(request):
+        if not password_registration:
+            raise ApiError(503, "registration_unavailable", "password registration requires a configured verification email provider")
+        data = await body(request, schemas.Register)
+        activation = new_session_token()
+        password_hash = hash_password(data.password)
+        try:
+            with db.auth() as cur:
+                cur.execute("SELECT auth_register_pending(%s,%s,%s,%s)",
+                            (data.email, data.display_name, password_hash, session_digest(activation)))
+        except Exception as exc:
+            import psycopg2.errors  # noqa: PLC0415
+            if not isinstance(exc, psycopg2.errors.UniqueViolation):
+                raise
+        # Keep status, body and expensive password-hash work identical for new and
+        # duplicate addresses. Never return account ids or local activation tokens.
+        return JSON({"status": "accepted"}, status_code=202)
+
+    async def activate(request):
+        data = await body(request, schemas.Activate)
+        with db.auth() as cur:
+            cur.execute("SELECT auth_activate(%s) AS activated", (session_digest(data.token),))
+            org = cur.fetchone()["activated"]
+        if not org:
+            raise ApiError(400, "activation_invalid", "activation token is invalid or expired")
+        return JSON({"status": "activated", "organization_id": org})
+
+    async def login(request):
+        data = await body(request, schemas.Login)
+        client_ip = request.client.host if request.client else "unknown"
+        rate_secret = os.environ.get("BACKEND_RATE_LIMIT_SECRET", "development-only-rate-limit-secret")
+        email_key = hmac.new(rate_secret.encode(), ("account:" + data.email.strip().lower()).encode(), hashlib.sha256).hexdigest()
+        ip_key = hmac.new(rate_secret.encode(), ("ip:" + client_ip).encode(), hashlib.sha256).hexdigest()
+        try:
+            allowed = login_limiter.allow((email_key, ip_key))
+        except Exception as exc:
+            log.error("login rate-limit storage failure: %s", type(exc).__name__)
+            raise ApiError(503, "authentication_unavailable", "authentication is temporarily unavailable") from None
+        if not allowed:
+            raise ApiError(429, "rate_limited", "too many login attempts")
+        with db.auth() as cur:
+            cur.execute("SELECT * FROM auth_lookup(%s)", (data.email,))
+            row = cur.fetchone()
+        encoded = row["password_hash"] if row else dummy_hash
+        valid = verify_password(encoded, data.password)
+        if not row or not valid or row["status"] != "active":
+            raise ApiError(401, "invalid_credentials", "email or password is incorrect")
+        token, csrf = new_session_token(), new_session_token()
+        previous = request.cookies.get("session")
+        with db.auth() as cur:
+            cur.execute("SELECT auth_create_session(%s,%s,%s,now()+interval '12 hours') AS ok",
+                        (row["user_id"], session_digest(token), session_digest(csrf)))
+            if not cur.fetchone()["ok"]:
+                raise ApiError(401, "invalid_credentials", "email or password is incorrect")
+            if previous:
+                previous_hash = session_digest(previous)
+                cur.execute("SELECT auth_session_user(%s) AS user_id", (previous_hash,))
+                old_user = cur.fetchone()["user_id"]
+                if old_user:
+                    cur.execute("SELECT auth_revoke_session(%s,%s)", (previous_hash, old_user))
+            cur.execute("SELECT * FROM auth_user_orgs(%s)", (row["user_id"],))
+            organizations = [dict(item) for item in cur.fetchall()]
+        return issue_cookies(JSON({"user_id": row["user_id"], "organizations": organizations}), token, csrf)
+
+    async def logout(request):
+        token = request.cookies.get("session")
+        if token:
+            try:
+                require_csrf(request)
+            except AuthConfigError:
+                raise ApiError(403, "csrf_failed", "request could not be verified") from None
+            with db.auth() as cur:
+                token_hash = session_digest(token)
+                cur.execute("SELECT auth_session_user(%s) AS user_id", (token_hash,))
+                user = cur.fetchone()["user_id"]
+                if user:
+                    cur.execute("SELECT auth_revoke_session(%s,%s)", (token_hash, user))
+        response = JSON({"status": "logged_out"})
+        response.delete_cookie("session", path="/api/v1")
+        response.delete_cookie("csrf_token", path="/api/v1")
+        return response
+
+    async def oidc_start(request):
+        if oidc is None:
+            raise ApiError(404, "not_found", "identity provider is not configured")
+        state, nonce, verifier, browser = (new_session_token(), new_session_token(),
+                                             new_session_token(), new_session_token())
+        with db.auth() as cur:
+            cur.execute("SELECT auth_store_oidc_state(%s,%s,%s,%s)",
+                        (session_digest(state), nonce, verifier, session_digest(browser)))
+        secure = production
+        response = RedirectResponse(oidc.authorization_url(state, nonce, verifier), status_code=302)
+        response.set_cookie("oidc_browser", browser, httponly=True, secure=secure,
+                            samesite="lax", path="/api/v1/auth/oidc", max_age=600)
+        return response
+
+    async def oidc_callback(request):
+        if oidc is None:
+            raise ApiError(404, "not_found", "identity provider is not configured")
+        state, code = request.query_params.get("state"), request.query_params.get("code")
+        browser = request.cookies.get("oidc_browser")
+        if not state or not code or not browser:
+            raise ApiError(400, "oidc_callback_invalid", "identity response could not be verified")
+        with db.auth() as cur:
+            cur.execute("SELECT * FROM auth_consume_oidc_state(%s,%s)",
+                        (session_digest(state), session_digest(browser)))
+            state_row = cur.fetchone()
+        if not state_row:
+            raise ApiError(400, "oidc_callback_invalid", "identity response could not be verified")
+        nonce, verifier = state_row["nonce"], state_row["code_verifier"]
+        try:
+            claims = await oidc.validate_callback(code, verifier)
+        except AuthConfigError:
+            raise ApiError(401, "oidc_identity_invalid", "identity response could not be verified") from None
+        email = claims.get("email")
+        if (not isinstance(claims.get("nonce"), str) or not hmac.compare_digest(claims["nonce"], nonce)
+                or not claims.get("sub") or claims.get("email_verified") is not True
+                or not isinstance(email, str) or "@" not in email):
+            raise ApiError(401, "oidc_identity_invalid", "identity response could not be verified")
+        token, csrf = new_session_token(), new_session_token()
+        import psycopg2  # noqa: PLC0415
+        try:
+            with db.auth() as cur:
+                cur.execute("SELECT user_id FROM auth_oidc_identity(%s,%s,%s,%s)",
+                            (oidc.issuer, claims["sub"], email, claims.get("name", "")))
+                user = cur.fetchone()["user_id"]
+        except psycopg2.IntegrityError:
+            user = None  # a concurrent registration of the same address
+        if user is None:
+            # An address that belongs to another account answers exactly like any other
+            # unverifiable identity response: no account-existence signal, no linking.
+            raise ApiError(401, "oidc_identity_invalid", "identity response could not be verified")
+        with db.auth() as cur:
+            cur.execute("SELECT auth_create_session(%s,%s,%s,now()+interval '12 hours') AS ok",
+                        (user, session_digest(token), session_digest(csrf)))
+            if not cur.fetchone()["ok"]:
+                raise ApiError(401, "oidc_identity_invalid", "identity response could not be verified")
+            previous = request.cookies.get("session")
+            if previous:
+                previous_hash = session_digest(previous)
+                cur.execute("SELECT auth_session_user(%s) AS user_id", (previous_hash,))
+                old_user = cur.fetchone()["user_id"]
+                if old_user:
+                    cur.execute("SELECT auth_revoke_session(%s,%s)", (previous_hash, old_user))
+        with db.auth() as cur:
+            cur.execute("SELECT * FROM auth_user_orgs(%s)", (user,))
+            organizations = [dict(item) for item in cur.fetchall()]
+        response = issue_cookies(JSON({"user_id": user, "organizations": organizations}), token, csrf)
+        response.delete_cookie("oidc_browser", path="/api/v1/auth/oidc")
+        return response
 
     def principal(request: Request) -> Principal:
         if authenticator is None:
@@ -125,17 +303,43 @@ def create_app(db, *, authenticator: Authenticator | None = None) -> Starlette:
             org = uuid.UUID(request.headers.get("x-organization-id", ""))
         except ValueError:
             raise ApiError(400, "organization_required", "send the X-Organization-Id header") from None
-        with db.app() as cur:
+        with db.auth() as cur:
             cur.execute("SELECT app_membership(%s, %s) AS role", (user, org))
             role = cur.fetchone()["role"]
+            cur.execute("SELECT app_org_app_role(%s,%s) AS role, app_is_platform_admin(%s) AS platform_admin",
+                        (user, org, user))
+            role_row = cur.fetchone()
+            if role is not None and isinstance(authenticator, DevHeaderAuthenticator):
+                # Development only (the authenticator refuses production): a short-lived
+                # real session, so even local tenant access is session-bound. PostgreSQL
+                # has no session-less tenant capability in any environment.
+                session_hash = session_digest(new_session_token())
+                cur.execute("SELECT auth_create_session(%s,%s,%s,now()+interval '5 minutes') AS ok",
+                            (user, session_hash, session_digest(new_session_token())))
+                if not cur.fetchone()["ok"]:
+                    role = None
+                request.state.auth_session_hash = session_hash
         if role is None:
             raise ApiError(403, "forbidden", "not a member of this organization")
-        return Principal(user_id=user, org_id=org, role=role)
+        session_hash = getattr(request.state, "auth_session_hash", "")
+        if not session_hash:
+            raise ApiError(403, "forbidden", "tenant access could not be verified")
+        return Principal(user_id=user, org_id=org, role=role,
+                         app_role=role_row["role"], is_platform_admin=role_row["platform_admin"],
+                         tenant_grant=SessionGrant(session_hash=session_hash, org_id=org))
 
-    def writer(request: Request) -> Principal:
+    def reader(request: Request, roles) -> Principal:
+        p = principal(request)
+        if not p.is_platform_admin and p.app_role != "legacy" and p.app_role not in roles:
+            raise ApiError(403, "forbidden", "this role cannot access this resource")
+        return p
+
+    def writer(request: Request, roles=None) -> Principal:
         p = principal(request)
         if not p.can_write:
             raise ApiError(403, "forbidden", "this role is read-only")
+        if roles is not None and p.app_role != "legacy" and p.app_role not in roles:
+            raise ApiError(403, "forbidden", "this role cannot modify this resource")
         return p
 
     # health ------------------------------------------------------------------------
@@ -157,38 +361,94 @@ def create_app(db, *, authenticator: Authenticator | None = None) -> Starlette:
 
     async def me(request):
         p = principal(request)
-        return JSON({"user_id": p.user_id, "organization_id": p.org_id, "role": p.role})
+        return JSON({"user_id": p.user_id, "organization_id": p.org_id,
+                     "role": p.role, "application_role": p.app_role,
+                     "membership_role": p.role,
+                     "platform_admin": p.is_platform_admin})
+
+    async def auth_organizations(request):
+        user = authenticator.user_id(request) if authenticator else None
+        if user is None:
+            raise ApiError(401, "unauthenticated", "missing or invalid credentials")
+        with db.auth() as cur:
+            cur.execute("SELECT * FROM auth_user_orgs(%s)", (user,))
+            organizations = [dict(row) for row in cur.fetchall()]
+        return JSON({"items": organizations})
+
+    async def platform_status(request):
+        user = authenticator.user_id(request) if authenticator else None
+        if user is None:
+            raise ApiError(401, "unauthenticated", "missing or invalid credentials")
+        with db.auth() as cur:
+            cur.execute("SELECT app_is_platform_admin(%s) AS allowed", (user,))
+            allowed = cur.fetchone()["allowed"]
+        if not allowed:
+            raise ApiError(403, "forbidden", "platform administrator role required")
+        return JSON({"user_id": user, "role": "platform_admin"})
+
+    async def platform_account_status(request):
+        user = authenticator.user_id(request) if authenticator else None
+        if user is None:
+            raise ApiError(401, "unauthenticated", "missing or invalid credentials")
+        with db.auth() as cur:
+            cur.execute("SELECT app_is_platform_admin(%s) AS allowed", (user,))
+            if not cur.fetchone()["allowed"]:
+                raise ApiError(403, "forbidden", "platform administrator role required")
+        data = await body(request, schemas.AccountStatusUpdate)
+        target = path_uuid(request, "user_id")
+        with db.auth() as cur:
+            cur.execute("SELECT auth_set_account_status(%s,%s,%s) AS changed", (user, target, data.status))
+            changed = cur.fetchone()["changed"]
+        if not changed:
+            raise not_found("user")
+        return JSON({"user_id": target, "status": data.status})
+
+    async def member_role(request):
+        p = reader(request, {"organization_admin"})
+        if p.app_role != "organization_admin" or p.role not in {"owner", "admin"}:
+            raise ApiError(403, "forbidden", "organization administrator role required")
+        org = path_uuid(request, "org_id")
+        if org != p.org_id:
+            raise ApiError(403, "forbidden", "organization membership required")
+        target = path_uuid(request, "user_id")
+        data = await body(request, schemas.RoleUpdate)
+        with db.auth() as cur:
+            cur.execute("SELECT auth_set_org_role(%s,%s,%s,%s) AS changed", (p.user_id, p.org_id, target, data.role))
+            changed = cur.fetchone()["changed"]
+        if not changed:
+            raise not_found("organization member")
+        return JSON({"user_id": target, "organization_id": org, "role": data.role})
 
     # candidate profiles ---------------------------------------------------------------
     async def profiles(request):
         if request.method == "POST":
-            p = writer(request)
+            p = writer(request, {"candidate", "organization_admin"})
             data = await body(request, schemas.ProfileCreate)
-            with db.tenant(p.org_id) as cur:
+            with db.tenant(p.org_id, p.tenant_grant) as cur:
                 row = repo.create_profile(cur, display_name=data.display_name, data=data.data,
                                           is_synthetic=data.is_synthetic, created_by=p.user_id)
                 audit.append(cur, p.org_id, "profile.created", actor_kind="user", actor_user_id=p.user_id,
                              target_type="candidate_profile", target_id=row["id"],
                              details={"is_synthetic": data.is_synthetic, "fields": sorted(data.data)})
             return JSON(row, status_code=201)
-        p = principal(request)
+        p = reader(request, {"candidate", "organization_admin"})
         limit, offset = query_int(request, "limit", 50, 1, 100), query_int(request, "offset", 0, 0, 100_000)
-        with db.tenant(p.org_id) as cur:
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
             return JSON({"items": repo.list_profiles(cur, limit=limit, offset=offset)})
 
     async def profile(request):
         pid = path_uuid(request, "profile_id")
         if request.method == "GET":
-            p = principal(request)
-            with db.tenant(p.org_id) as cur:
+            p = reader(request, {"candidate", "organization_admin"})
+            with db.tenant(p.org_id, p.tenant_grant) as cur:
                 row = repo.get_profile(cur, pid)
             if row is None:
                 raise not_found("candidate profile")
             return JSON(row)
-        p = writer(request)
+        p = writer(request, {"candidate", "organization_admin"})
         if request.method == "PATCH":
             data = await body(request, schemas.ProfileUpdate)
-            with db.tenant(p.org_id) as cur:
+            with db.tenant(p.org_id, p.tenant_grant) as cur:
                 row = repo.update_profile(cur, pid, display_name=data.display_name, data=data.data)
                 if row is not None:
                     audit.append(cur, p.org_id, "profile.updated", actor_kind="user", actor_user_id=p.user_id,
@@ -198,7 +458,7 @@ def create_app(db, *, authenticator: Authenticator | None = None) -> Starlette:
             if row is None:
                 raise not_found("candidate profile")
             return JSON(row)
-        with db.tenant(p.org_id) as cur:  # DELETE
+        with db.tenant(p.org_id, p.tenant_grant) as cur:  # DELETE
             deleted = repo.delete_profile(cur, pid)
             if deleted:
                 audit.append(cur, p.org_id, "profile.deleted", actor_kind="user", actor_user_id=p.user_id,
@@ -210,9 +470,9 @@ def create_app(db, *, authenticator: Authenticator | None = None) -> Starlette:
     async def resumes(request):
         pid = path_uuid(request, "profile_id")
         if request.method == "POST":
-            p = writer(request)
+            p = writer(request, {"candidate", "organization_admin"})
             data = await body(request, schemas.ResumeCreate)
-            with db.tenant(p.org_id) as cur:
+            with db.tenant(p.org_id, p.tenant_grant) as cur:
                 if repo.get_profile(cur, pid) is None:
                     raise not_found("candidate profile")
                 row = repo.create_resume(cur, pid, filename=data.filename, media_type=data.media_type,
@@ -222,8 +482,8 @@ def create_app(db, *, authenticator: Authenticator | None = None) -> Starlette:
                              details={"profile_id": pid, "media_type": data.media_type,
                                       "byte_size": data.byte_size})
             return JSON(row, status_code=201)
-        p = principal(request)
-        with db.tenant(p.org_id) as cur:
+        p = reader(request, {"candidate", "organization_admin"})
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
             if repo.get_profile(cur, pid) is None:
                 raise not_found("candidate profile")
             return JSON({"items": repo.list_resumes(cur, pid)})
@@ -231,39 +491,39 @@ def create_app(db, *, authenticator: Authenticator | None = None) -> Starlette:
     # job sources and postings ---------------------------------------------------------
     async def sources(request):
         if request.method == "POST":
-            p = writer(request)
+            p = writer(request, {"recruiter", "organization_admin"})
             data = await body(request, schemas.SourceCreate)
-            with db.tenant(p.org_id) as cur:
+            with db.tenant(p.org_id, p.tenant_grant) as cur:
                 row = repo.create_source(cur, kind=data.kind, name=data.name, base_url=data.base_url)
                 audit.append(cur, p.org_id, "source.created", actor_kind="user", actor_user_id=p.user_id,
                              target_type="job_source", target_id=row["id"], details={"kind": data.kind})
             return JSON(row, status_code=201)
-        p = principal(request)
-        with db.tenant(p.org_id) as cur:
+        p = reader(request, {"candidate", "recruiter", "organization_admin"})
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
             return JSON({"items": repo.list_sources(cur)})
 
     async def postings(request):
         if request.method == "POST":
-            p = writer(request)
+            p = writer(request, {"recruiter", "organization_admin"})
             data = await body(request, schemas.PostingCreate)
-            with db.tenant(p.org_id) as cur:
+            with db.tenant(p.org_id, p.tenant_grant) as cur:
                 row, created = services.ingest_posting(
                     cur, p.org_id, raw_text=data.text, title=data.title, company=data.company,
                     location=data.location, url=data.url, source_id=data.source_id, actor_user_id=p.user_id)
             return JSON({**row, "created": created}, status_code=201 if created else 200)
-        p = principal(request)
+        p = reader(request, {"candidate", "recruiter", "organization_admin"})
         limit, offset = query_int(request, "limit", 50, 1, 100), query_int(request, "offset", 0, 0, 100_000)
-        with db.tenant(p.org_id) as cur:
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
             return JSON({"items": repo.list_postings(cur, limit=limit, offset=offset)})
 
     async def postings_ingest(request):
-        p = writer(request)
+        p = writer(request, {"recruiter", "organization_admin"})
         data = await body(request, schemas.PostingCreate)
         key = request.headers.get("idempotency-key") or f"ingest:{uuid.uuid4()}"
         payload = {"raw_text": data.text, "title": data.title, "company": data.company,
                    "location": data.location, "url": data.url,
                    "source_id": str(data.source_id) if data.source_id else None}
-        with db.tenant(p.org_id) as cur:
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
             job, created = jobs.enqueue(cur, "ingest_posting", payload=payload, idempotency_key=key[:200],
                                         created_by=p.user_id)
             if created:
@@ -273,8 +533,8 @@ def create_app(db, *, authenticator: Authenticator | None = None) -> Starlette:
 
     async def posting(request):
         pid = path_uuid(request, "posting_id")
-        p = principal(request)
-        with db.tenant(p.org_id) as cur:
+        p = reader(request, {"candidate", "recruiter", "organization_admin"})
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
             row = repo.get_posting(cur, pid, with_text=request.query_params.get("include") == "text")
         if row is None:
             raise not_found("job posting")
@@ -283,31 +543,31 @@ def create_app(db, *, authenticator: Authenticator | None = None) -> Starlette:
     # evaluations ----------------------------------------------------------------------
     async def evaluations(request):
         if request.method == "POST":
-            p = writer(request)
+            p = writer(request, {"candidate", "organization_admin"})
             data = await body(request, schemas.EvaluationCreate)
             key = request.headers.get("idempotency-key") or str(uuid.uuid4())
             if len(key) > 200:
                 raise ApiError(422, "validation_error", "Idempotency-Key is too long")
-            with db.tenant(p.org_id) as cur:
+            with db.tenant(p.org_id, p.tenant_grant) as cur:
                 evaluation, job, created = services.request_evaluation(
                     cur, p.org_id, profile_id=data.profile_id, posting_id=data.posting_id,
                     allow_flagged=data.allow_flagged, budget_usd=data.budget_usd, idempotency_key=key,
                     actor_user_id=p.user_id)
             return JSON({"evaluation": evaluation, "job": jobs.public_view(job), "created": created},
                         status_code=202 if created else 200)
-        p = principal(request)
+        p = reader(request, {"candidate", "organization_admin"})
         posting_id = request.query_params.get("posting_id")
         try:
             posting_uuid = uuid.UUID(posting_id) if posting_id else None
         except ValueError:
             raise ApiError(422, "validation_error", "posting_id must be a UUID") from None
-        with db.tenant(p.org_id) as cur:
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
             return JSON({"items": repo.list_evaluations(cur, posting_id=posting_uuid)})
 
     async def evaluation(request):
         eid = path_uuid(request, "evaluation_id")
-        p = principal(request)
-        with db.tenant(p.org_id) as cur:
+        p = reader(request, {"candidate", "organization_admin"})
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
             row = repo.get_evaluation(cur, eid)
         if row is None:
             raise not_found("evaluation")
@@ -316,9 +576,9 @@ def create_app(db, *, authenticator: Authenticator | None = None) -> Starlette:
     # applications ---------------------------------------------------------------------
     async def applications(request):
         if request.method == "POST":
-            p = writer(request)
+            p = writer(request, {"candidate", "organization_admin"})
             data = await body(request, schemas.ApplicationCreate)
-            with db.tenant(p.org_id) as cur:
+            with db.tenant(p.org_id, p.tenant_grant) as cur:
                 if repo.get_profile(cur, data.profile_id) is None or repo.get_posting(cur, data.posting_id) is None:
                     raise not_found("candidate profile or job posting")
                 row = repo.create_application(cur, profile_id=data.profile_id, posting_id=data.posting_id,
@@ -326,17 +586,17 @@ def create_app(db, *, authenticator: Authenticator | None = None) -> Starlette:
                 audit.append(cur, p.org_id, "application.created", actor_kind="user", actor_user_id=p.user_id,
                              target_type="application", target_id=row["id"], details={"status": data.status})
             return JSON(row, status_code=201)
-        p = principal(request)
+        p = reader(request, {"candidate", "organization_admin"})
         status = request.query_params.get("status")
         if status is not None and status not in repo.APPLICATION_STATUSES:
             raise ApiError(422, "validation_error", "unknown status")
-        with db.tenant(p.org_id) as cur:
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
             return JSON({"items": repo.list_applications(cur, status=status)})
 
     async def application(request):
         aid = path_uuid(request, "application_id")
-        p = principal(request)
-        with db.tenant(p.org_id) as cur:
+        p = reader(request, {"candidate", "organization_admin"})
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
             row = repo.get_application(cur, aid)
         if row is None:
             raise not_found("application")
@@ -345,13 +605,13 @@ def create_app(db, *, authenticator: Authenticator | None = None) -> Starlette:
     async def application_events(request):
         aid = path_uuid(request, "application_id")
         if request.method == "POST":
-            p = writer(request)
+            p = writer(request, {"candidate", "organization_admin"})
             data = await body(request, schemas.ApplicationEventCreate)
             if data.event_type == "status_change" and data.to_status is None:
                 raise ApiError(422, "validation_error", "status_change needs to_status")
             if data.event_type == "note" and not data.note:
                 raise ApiError(422, "validation_error", "note needs note text")
-            with db.tenant(p.org_id) as cur:
+            with db.tenant(p.org_id, p.tenant_grant) as cur:
                 app_row = repo.get_application(cur, aid)
                 if app_row is None:
                     raise not_found("application")
@@ -368,8 +628,8 @@ def create_app(db, *, authenticator: Authenticator | None = None) -> Starlette:
                                  actor_user_id=p.user_id, target_type="application", target_id=aid)
                 events = repo.list_application_events(cur, aid)
             return JSON({"application": app_row, "events": events}, status_code=201)
-        p = principal(request)
-        with db.tenant(p.org_id) as cur:
+        p = reader(request, {"candidate", "organization_admin"})
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
             if repo.get_application(cur, aid) is None:
                 raise not_found("application")
             return JSON({"items": repo.list_application_events(cur, aid)})
@@ -377,27 +637,27 @@ def create_app(db, *, authenticator: Authenticator | None = None) -> Starlette:
     # jobs, usage, audit ---------------------------------------------------------------
     async def job(request):
         jid = path_uuid(request, "job_id")
-        p = principal(request)
-        with db.tenant(p.org_id) as cur:
+        p = reader(request, {"candidate", "recruiter", "organization_admin"})
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
             row = jobs.get_job(cur, jid)
         if row is None:
             raise not_found("job")
         return JSON(jobs.public_view(row))
 
     async def usage_summary(request):
-        p = principal(request)
-        with db.tenant(p.org_id) as cur:
+        p = reader(request, {"organization_admin"})
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
             summary = usage.month_summary(cur, usage.org_monthly_limit(cur))
             records = usage.list_records(cur, limit=query_int(request, "limit", 50, 1, 200))
         return JSON({"summary": summary, "records": records})
 
     async def usage_reconcile(request):
-        p = principal(request)
+        p = reader(request, {"organization_admin"})
         if not p.is_admin:
             raise ApiError(403, "forbidden", "only an owner or admin can reconcile usage")
         uid = path_uuid(request, "usage_id")
         data = await body(request, schemas.UsageReconcile)
-        with db.tenant(p.org_id) as cur:
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
             row = usage.reconcile(cur, uid, data.actual_usd)
             if row is not None:
                 audit.append(cur, p.org_id, "usage.reconciled", actor_kind="user", actor_user_id=p.user_id,
@@ -407,14 +667,14 @@ def create_app(db, *, authenticator: Authenticator | None = None) -> Starlette:
         return JSON(row)
 
     async def audit_events(request):
-        p = principal(request)
-        with db.tenant(p.org_id) as cur:
+        p = reader(request, {"organization_admin"})
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
             return JSON({"items": repo.list_audit_events(cur, limit=query_int(request, "limit", 100, 1, 500),
                                                          after_seq=query_int(request, "after_seq", 0, 0, 10**12))})
 
     async def audit_verify(request):
-        p = principal(request)
-        with db.tenant(p.org_id) as cur:
+        p = reader(request, {"organization_admin"})
+        with db.tenant(p.org_id, p.tenant_grant) as cur:
             return JSON(audit.verify(cur, p.org_id))
 
     v1 = "/api/v1"
@@ -422,6 +682,10 @@ def create_app(db, *, authenticator: Authenticator | None = None) -> Starlette:
         Route(f"{v1}/health", health, methods=["GET"]),
         Route(f"{v1}/ready", ready, methods=["GET"]),
         Route(f"{v1}/me", me, methods=["GET"]),
+        Route(f"{v1}/auth/organizations", auth_organizations, methods=["GET"]),
+        Route(f"{v1}/platform/admin", platform_status, methods=["GET"]),
+        Route(f"{v1}/platform/users/{{user_id}}/status", platform_account_status, methods=["POST"]),
+        Route(f"{v1}/organizations/{{org_id}}/members/{{user_id}}/role", member_role, methods=["POST"]),
         Route(f"{v1}/candidate-profiles", profiles, methods=["GET", "POST"]),
         Route(f"{v1}/candidate-profiles/{{profile_id}}", profile, methods=["GET", "PATCH", "DELETE"]),
         Route(f"{v1}/candidate-profiles/{{profile_id}}/resumes", resumes, methods=["GET", "POST"]),
@@ -452,6 +716,9 @@ def create_app(db, *, authenticator: Authenticator | None = None) -> Starlette:
         return error_response(exc.status_code, codes.get(exc.status_code, "http_error"),
                               str(exc.detail) if exc.detail else "request failed")
 
+    async def on_tenant_required(request, exc: TenantRequired):
+        return error_response(403, "forbidden", "tenant access could not be verified")
+
     async def on_unexpected(request, exc: Exception):
         import psycopg2.errors  # noqa: PLC0415
         if isinstance(exc, psycopg2.errors.UniqueViolation):
@@ -462,24 +729,84 @@ def create_app(db, *, authenticator: Authenticator | None = None) -> Starlette:
         log.error("unhandled %s on %s %s", type(exc).__name__, request.method, request.url.path)
         return error_response(500, "internal_error", "internal server error")
 
-    return Starlette(routes=routes, exception_handlers={
+    routes[2:2] = [Route(f"{v1}/auth/register", register, methods=["POST"]),
+                   Route(f"{v1}/auth/login", login, methods=["POST"]),
+                   Route(f"{v1}/auth/logout", logout, methods=["POST"]),
+                   Route(f"{v1}/auth/activate", activate, methods=["POST"]),
+                   Route(f"{v1}/auth/oidc/start", oidc_start, methods=["GET"]),
+                   Route(f"{v1}/auth/oidc/callback", oidc_callback, methods=["GET"])]
+    application = Starlette(routes=routes, exception_handlers={
         ApiError: on_api_error, services.ServiceError: on_service_error, HTTPException: on_http_error,
-        Exception: on_unexpected})
+        TenantRequired: on_tenant_required, Exception: on_unexpected})
+    application.state.db = db
+
+    async def cookie_csrf_guard(request, call_next):
+        if request.cookies.get("session") and request.method not in {"GET", "HEAD", "OPTIONS"}:
+            try:
+                require_csrf(request)
+            except AuthConfigError:
+                return error_response(403, "csrf_failed", "request could not be verified")
+            with db.auth() as cur:
+                cur.execute("SELECT auth_session_csrf(%s,%s) AS valid",
+                            (session_digest(request.cookies["session"]),
+                             session_digest(request.cookies.get("csrf_token", ""))))
+                valid = cur.fetchone()["valid"]
+                login_retry = request.method == "POST" and request.url.path == "/api/v1/auth/login"
+                if not valid and request.url.path != "/api/v1/auth/logout" and not login_retry:
+                    return error_response(403, "csrf_failed", "request could not be verified")
+        return await call_next(request)
+
+    application.add_middleware(BaseHTTPMiddleware, dispatch=cookie_csrf_guard)
+    return application
 
 
 def _from_environment() -> Starlette:  # pragma: no cover - process entry point
     from backend.db import migrate as _m  # noqa: F401,PLC0415
     from backend.app.db import Database  # noqa: PLC0415
-    url = os.environ.get("DATABASE_URL")
-    if not url:
-        raise RuntimeError("DATABASE_URL is not set")
+    environment = backend_environment()
+    production = environment == "production"
+    url = os.environ.get("APP_DATABASE_URL") or (None if production else os.environ.get("DATABASE_URL"))
+    auth_url = os.environ.get("AUTH_DATABASE_URL")
     authenticator = None
     if os.environ.get("BACKEND_DEV_AUTH") == "1":
         try:
             authenticator = DevHeaderAuthenticator()
         except AuthConfigError as exc:
             raise RuntimeError(str(exc)) from None
-    return create_app(Database(url), authenticator=authenticator)
+    elif os.environ.get("OIDC_ISSUER"):
+        required = {"OIDC_ISSUER": os.environ.get("OIDC_ISSUER"),
+                    "OIDC_CLIENT_ID": os.environ.get("OIDC_CLIENT_ID"),
+                    "OIDC_CLIENT_SECRET": os.environ.get("OIDC_CLIENT_SECRET"),
+                    "OIDC_REDIRECT_URI": os.environ.get("OIDC_REDIRECT_URI"),
+                    "OIDC_AUTHORIZATION_ENDPOINT": os.environ.get("OIDC_AUTHORIZATION_ENDPOINT"),
+                    "OIDC_TOKEN_ENDPOINT": os.environ.get("OIDC_TOKEN_ENDPOINT"),
+                    "OIDC_JWKS_URI": os.environ.get("OIDC_JWKS_URI")}
+        missing = [key for key, value in required.items() if not value]
+        if missing:
+            raise RuntimeError("incomplete OIDC configuration: " + ", ".join(missing))
+        authenticator = OIDCAuthenticator(issuer=required["OIDC_ISSUER"], client_id=required["OIDC_CLIENT_ID"],
+                    client_secret=required["OIDC_CLIENT_SECRET"], redirect_uri=required["OIDC_REDIRECT_URI"],
+                    authorization_endpoint=required["OIDC_AUTHORIZATION_ENDPOINT"],
+                    token_endpoint=required["OIDC_TOKEN_ENDPOINT"], jwks_uri=required["OIDC_JWKS_URI"],
+                    metadata_url=os.environ.get("OIDC_METADATA_URL"))
+    elif production:
+        raise RuntimeError("production requires OIDC; development authentication is refused")
+    if not url:
+        raise RuntimeError("APP_DATABASE_URL is not set")
+    if not auth_url:
+        raise RuntimeError("AUTH_DATABASE_URL for the trusted authentication role is not set")
+    if production and os.environ.get("BACKEND_PASSWORD_REGISTRATION") == "1":
+        raise RuntimeError("password registration cannot be enabled in production")
+    if production:
+        rate_secret = os.environ.get("BACKEND_RATE_LIMIT_SECRET", "")
+        if len(rate_secret) < 32:
+            raise RuntimeError("BACKEND_RATE_LIMIT_SECRET must contain at least 32 characters in production")
+    if authenticator is None and not production:
+        authenticator = SessionAuthenticator()
+    # Checks both the application and the authentication login (identity, attributes,
+    # memberships) before serving anything.
+    return create_app(Database(url, auth_dsn=auth_url, verify_logins=True), authenticator=authenticator,
+                      environment=environment)
 
 
 def __getattr__(name):  # `uvicorn backend.api.app:app` builds the app on first access

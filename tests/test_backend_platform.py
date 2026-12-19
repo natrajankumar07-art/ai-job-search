@@ -12,6 +12,8 @@ error, so a broken CI setup cannot pass by skipping every test.
 from __future__ import annotations
 
 import copy
+from contextlib import contextmanager
+import hashlib
 import itertools
 import json
 import os
@@ -86,7 +88,10 @@ class PlatformTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.dsn = fresh_database()
-        cls.db = Database(cls.dsn, maxconn=8)
+        cls.db = Database(cls.dsn.replace("user=postgres", "user=jobsearch_app_login"),
+                          auth_dsn=cls.dsn.replace("user=postgres", "user=jobsearch_auth_login"),
+                          worker_dsn=cls.dsn.replace("user=postgres", "user=jobsearch_worker_login"),
+                          owner_dsn=cls.dsn, maxconn=8, verify_logins=True)
         with cls.db.owner() as cur:
             cls.org_a = provisioning.create_organization(cur, name="Synthetic Org A")["id"]
             cls.org_b = provisioning.create_organization(cur, name="Synthetic Org B")["id"]
@@ -96,8 +101,8 @@ class PlatformTest(unittest.TestCase):
             provisioning.add_member(cur, org_id=cls.org_a, user_id=cls.owner_a, role="owner")
             provisioning.add_member(cur, org_id=cls.org_a, user_id=cls.viewer_a, role="viewer")
             provisioning.add_member(cur, org_id=cls.org_b, user_id=cls.owner_b, role="owner")
-        cls.api = TestClient(create_app(cls.db, authenticator=DevHeaderAuthenticator(
-            environ={"BACKEND_DEV_AUTH": "1"})), raise_server_exceptions=False)
+        cls.api = TestClient(create_app(cls.db, environment="test", authenticator=DevHeaderAuthenticator(
+            environ={"BACKEND_DEV_AUTH": "1", "BACKEND_ENV": "test"})), raise_server_exceptions=False)
 
     @classmethod
     def tearDownClass(cls):
@@ -108,6 +113,29 @@ class PlatformTest(unittest.TestCase):
 
     def hb(self) -> dict:
         return self.h(self.owner_b, self.org_b)
+
+    @contextmanager
+    def tenant(self, org_id):
+        from backend.app.db import _uuid
+        org_id = _uuid(org_id)
+        with self.db.owner() as cur:
+            cur.execute("""SELECT m.user_id FROM organization_members m
+                           JOIN users u ON u.id=m.user_id AND u.status='active'
+                           JOIN organizations o ON o.id=m.org_id AND o.status='active'
+                           WHERE m.org_id=%s ORDER BY m.created_at LIMIT 1""", (org_id,))
+            row = cur.fetchone()
+        if row is None:
+            from backend.app.db import TenantRequired
+            raise TenantRequired("no active synthetic test member for organization")
+        # A real (synthetic) authentication session: there is no session-less capability.
+        from backend.app.db import SessionGrant
+        session_hash = hashlib.sha256(uuid.uuid4().bytes).hexdigest()
+        with self.db.owner() as cur:
+            cur.execute("""INSERT INTO auth_sessions(token_hash,user_id,csrf_hash,expires_at)
+                           VALUES (%s,%s,%s,now()+interval '1 hour')""",
+                        (session_hash, row["user_id"], hashlib.sha256(uuid.uuid4().bytes).hexdigest()))
+        with self.db.tenant(org_id, SessionGrant(session_hash=session_hash, org_id=uuid.UUID(org_id))) as cur:
+            yield cur
 
     def profile(self, headers=None, name="Alex Morgan (synthetic)") -> str:
         r = self.api.post("/api/v1/candidate-profiles", headers=headers or self.h(),
@@ -139,7 +167,8 @@ class MigrationTests(unittest.TestCase):
 
     def test_applies_in_order_and_is_idempotent(self):
         conn = psycopg2.connect(fresh_database(migrated=False))
-        self.assertEqual(migrate.migrate(conn), ["0001_core_schema", "0002_tenant_isolation"])
+        expected = [f"{m.version:04d}_{m.name}" for m in migrate.discover()]
+        self.assertEqual(migrate.migrate(conn), expected)
         self.assertEqual(migrate.migrate(conn), [])
         with conn.cursor() as cur:
             cur.execute("SELECT tablename, rowsecurity FROM pg_tables WHERE schemaname = 'public'")
@@ -192,17 +221,71 @@ class MigrationTests(unittest.TestCase):
         finally:
             shutil.rmtree(folder)
 
+    def test_tenant_integrity_migration_rejects_unsafe_existing_roles(self):
+        folder = Path(tempfile.mkdtemp())
+        conn = None
+        try:
+            for item in migrate.discover():
+                if item.version < 6:
+                    shutil.copy(item.path, folder / item.path.name)
+            conn = psycopg2.connect(fresh_database(migrated=False))
+            migrate.migrate(conn, folder)
+            with conn.cursor() as cur:
+                cur.execute("CREATE ROLE phase3_unsafe_member NOLOGIN")
+            conn.commit()
+
+            with conn.cursor() as cur:
+                cur.execute("ALTER ROLE jobsearch_auth_owner LOGIN")
+            conn.commit()
+            with self.assertRaisesRegex(migrate.MigrationError, "jobsearch_auth_owner must be NOLOGIN"):
+                migrate.migrate(conn)
+            with conn.cursor() as cur:
+                cur.execute("ALTER ROLE jobsearch_auth_owner NOLOGIN")
+                cur.execute("ALTER ROLE jobsearch_app BYPASSRLS")
+            conn.commit()
+            with self.assertRaisesRegex(migrate.MigrationError, "jobsearch_app must be NOLOGIN"):
+                migrate.migrate(conn)
+            with conn.cursor() as cur:
+                cur.execute("ALTER ROLE jobsearch_app NOBYPASSRLS")
+                cur.execute("GRANT phase3_unsafe_member TO jobsearch_app_login")
+            conn.commit()
+            with self.assertRaisesRegex(migrate.MigrationError, "unexpected membership"):
+                migrate.migrate(conn)
+            with conn.cursor() as cur:
+                cur.execute("REVOKE phase3_unsafe_member FROM jobsearch_app_login")
+                cur.execute("DROP ROLE phase3_unsafe_member")
+            conn.commit()
+            self.assertEqual(migrate.migrate(conn), ["0006_tenant_context_integrity", "0007_bound_tenant_capabilities",
+                                                    "0008_runtime_login_hardening",
+                                                    "0009_job_update_and_signal_limits"])
+        finally:
+            if conn is not None:
+                # Keep cluster-wide roles safe even if an assertion fails.
+                conn.rollback()
+                with conn.cursor() as cur:
+                    cur.execute("ALTER ROLE jobsearch_auth_owner NOLOGIN")
+                    cur.execute("ALTER ROLE jobsearch_app NOBYPASSRLS")
+                    cur.execute("""DO $$ BEGIN
+                        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname='phase3_unsafe_member') THEN
+                            EXECUTE 'REVOKE phase3_unsafe_member FROM jobsearch_app_login';
+                            EXECUTE 'DROP ROLE phase3_unsafe_member';
+                        END IF;
+                    END $$""")
+                conn.commit()
+                conn.close()
+            shutil.rmtree(folder)
+
 
 # --- tenant isolation (data layer) ---------------------------------------------------------
 
 class TenantIsolationTests(PlatformTest):
     def setUp(self):
-        with self.db.tenant(self.org_a) as cur:
+        with self.tenant(self.org_a) as cur:
             self.p_a = repo.create_profile(cur, display_name="Synthetic A", data=PROFILE, is_synthetic=True,
                                            created_by=self.owner_a)["id"]
 
     def test_other_tenant_cannot_read_change_or_delete(self):
-        with self.db.tenant(self.org_b) as cur:
+        with self.tenant(self.org_b) as cur:
             self.assertIsNone(repo.get_profile(cur, self.p_a))
             self.assertNotIn(self.p_a, [p["id"] for p in repo.list_profiles(cur)])
             self.assertIsNone(repo.update_profile(cur, self.p_a, display_name="taken"))
@@ -210,17 +293,17 @@ class TenantIsolationTests(PlatformTest):
             # Even a raw query with no tenant filter sees nothing of A.
             cur.execute("SELECT count(*) AS n FROM candidate_profiles WHERE id = %s", (self.p_a,))
             self.assertEqual(cur.fetchone()["n"], 0)
-        with self.db.tenant(self.org_a) as cur:
+        with self.tenant(self.org_a) as cur:
             self.assertEqual(repo.get_profile(cur, self.p_a)["display_name"], "Synthetic A")
 
     def test_cannot_write_a_row_into_another_tenant(self):
         with self.assertRaises(psycopg2.errors.InsufficientPrivilege):  # RLS WITH CHECK
-            with self.db.tenant(self.org_b) as cur:
+            with self.tenant(self.org_b) as cur:
                 cur.execute("INSERT INTO candidate_profiles (org_id, display_name, data) VALUES (%s, 'x', '{}')",
                             (self.org_a,))
 
     def test_cannot_link_to_another_tenants_row(self):
-        with self.db.tenant(self.org_b) as cur:
+        with self.tenant(self.org_b) as cur:
             self.assertIsNone(repo.get_profile(cur, self.p_a))
         with self.assertRaises(psycopg2.errors.ForeignKeyViolation):  # composite (org_id, id) key
             with self.db.owner() as cur:
@@ -240,11 +323,14 @@ class TenantIsolationTests(PlatformTest):
                     "INSERT INTO organization_members (org_id, user_id, role) VALUES (app_current_org(), "
                     "gen_random_uuid(), 'owner')", "UPDATE organizations SET monthly_ai_budget_usd = 1000"):
             with self.subTest(sql=sql), self.assertRaises(psycopg2.errors.InsufficientPrivilege):
-                with self.db.tenant(self.org_a) as cur:
+                with self.tenant(self.org_a) as cur:
                     cur.execute(sql)
 
     def test_membership_check(self):
-        with self.db.app() as cur:
+        # The membership oracle belongs to the trusted authentication login only.
+        with self.db.app() as cur, self.assertRaises(psycopg2.errors.InsufficientPrivilege):
+            cur.execute("SELECT app_membership(%s, %s) AS r", (self.owner_a, self.org_a))
+        with self.db.auth() as cur:
             cur.execute("SELECT app_membership(%s, %s) AS r", (self.owner_a, self.org_a))
             self.assertEqual(cur.fetchone()["r"], "owner")
             cur.execute("SELECT app_membership(%s, %s) AS r", (self.owner_a, self.org_b))
@@ -253,7 +339,7 @@ class TenantIsolationTests(PlatformTest):
             user = provisioning.create_user(cur, email=f"off-{uuid.uuid4()}@example.test")["id"]
             provisioning.add_member(cur, org_id=self.org_a, user_id=user, role="member")
             cur.execute("UPDATE users SET status = 'disabled' WHERE id = %s", (user,))
-        with self.db.app() as cur:
+        with self.db.auth() as cur:
             cur.execute("SELECT app_membership(%s, %s) AS r", (user, self.org_a))
             self.assertIsNone(cur.fetchone()["r"])
 
@@ -261,7 +347,7 @@ class TenantIsolationTests(PlatformTest):
         from backend.app.db import TenantRequired
         for bad in (None, "", "not-a-uuid", "1; DROP TABLE users"):
             with self.subTest(bad=bad), self.assertRaises(TenantRequired):
-                with self.db.tenant(bad):
+                with self.tenant(bad):
                     pass
 
 
@@ -274,16 +360,16 @@ class ApiBasicsTests(PlatformTest):
         self.assertEqual((r.status_code, r.json()["status"]), (200, "ready"))
 
     def test_not_ready_without_migrations(self):
-        db = Database(fresh_database(migrated=False))
+        db = Database(fresh_database(migrated=False))  # readiness only: no login verification
         try:
-            r = TestClient(create_app(db)).get("/api/v1/ready")
+            r = TestClient(create_app(db, environment="test")).get("/api/v1/ready")
             self.assertEqual(r.status_code, 503)
             self.assertFalse(r.json()["checks"]["migrations"])
         finally:
             db.close()
 
     def test_no_authenticator_means_401_everywhere(self):
-        api = TestClient(create_app(self.db), raise_server_exceptions=False)
+        api = TestClient(create_app(self.db, environment="test"), raise_server_exceptions=False)
         for path in ("/api/v1/me", "/api/v1/candidate-profiles", "/api/v1/usage", "/api/v1/audit-events"):
             with self.subTest(path=path):
                 self.assert_error(api.get(path, headers=self.h()), 401, "unauthenticated")
@@ -483,7 +569,7 @@ class ApiResourceTests(PlatformTest):
 
 class JobLifecycleTests(PlatformTest):
     def enqueue(self, kind="update_application_status", key=None, payload=None):
-        with self.db.tenant(self.org_a) as cur:
+        with self.tenant(self.org_a) as cur:
             return jobs.enqueue(cur, kind, payload=payload or {}, idempotency_key=key or str(uuid.uuid4()))
 
     def drain(self):
@@ -498,6 +584,11 @@ class JobLifecycleTests(PlatformTest):
             cur.execute("UPDATE background_jobs SET run_after = now() - interval '1 second' WHERE id = %s",
                         (job_id,))
 
+    def leased(self, job_id, worker):
+        """A transaction of the worker holding the job: the only one that may update it (0009)."""
+        from backend.app.db import WorkerGrant
+        return self.db.tenant(self.org_a, WorkerGrant(job_id=job_id, worker=worker))
+
     def test_enqueue_is_idempotent(self):
         j1, c1 = self.enqueue(key="k")
         j2, c2 = self.enqueue(key="k")
@@ -509,21 +600,21 @@ class JobLifecycleTests(PlatformTest):
             claimed = jobs.claim(self.db, worker="w1")
             self.assertEqual((claimed["job_id"], claimed["attempt"]), (job["id"], attempt))
             self.assertIsNone(jobs.claim(self.db, worker="w2"))  # leased: nobody else gets it
-            with self.db.tenant(self.org_a) as cur:
+            with self.leased(job["id"], "w1") as cur:
                 status = jobs.fail(cur, job["id"], worker="w1", attempt=attempt, max_attempts=3,
                                    error={"message": "transient"}, retryable=True)
             self.assertEqual(status, "queued" if attempt < 3 else "dead")
             if attempt < 3:
                 self.assertIsNone(jobs.claim(self.db, worker="w1"))  # backoff: not due yet
                 self.due_now(job["id"])
-        with self.db.tenant(self.org_a) as cur:
+        with self.tenant(self.org_a) as cur:
             final = jobs.get_job(cur, job["id"])
         self.assertEqual((final["status"], final["attempts"]), ("dead", 3))
 
     def test_non_retryable_failure_stops_at_once(self):
         job, _ = self.enqueue()
         claimed = jobs.claim(self.db, worker="w1")
-        with self.db.tenant(self.org_a) as cur:
+        with self.leased(job["id"], "w1") as cur:
             self.assertEqual(jobs.fail(cur, job["id"], worker="w1", attempt=claimed["attempt"], max_attempts=3,
                                        error={"message": "bad input"}, retryable=False), "failed")
 
@@ -535,7 +626,7 @@ class JobLifecycleTests(PlatformTest):
                         (job["id"],))
         again = jobs.claim(self.db, worker="w2")
         self.assertEqual((again["job_id"], again["attempt"]), (job["id"], 2))
-        with self.db.tenant(self.org_a) as cur:
+        with self.leased(job["id"], "w2") as cur:
             self.assertFalse(jobs.succeed(cur, job["id"], worker="w1", result={}))  # stale worker
             self.assertTrue(jobs.succeed(cur, job["id"], worker="w2", result={"ok": True}))
 
@@ -547,7 +638,7 @@ class JobLifecycleTests(PlatformTest):
             cur.execute("UPDATE background_jobs SET locked_until = now() - interval '1 second' WHERE id = %s",
                         (job["id"],))
         self.assertIsNone(jobs.claim(self.db, worker="w2"))
-        with self.db.tenant(self.org_a) as cur:
+        with self.tenant(self.org_a) as cur:
             self.assertEqual(jobs.get_job(cur, job["id"])["status"], "dead")
 
     def test_concurrent_workers_never_share_a_job(self):
@@ -584,7 +675,7 @@ class JobLifecycleTests(PlatformTest):
         self.assertEqual(self.api.get(f"/api/v1/applications/{aid}", headers=self.h()).json()["status"], "interview")
         job = self.api.get(f"/api/v1/jobs/{r.json()['job']['id']}", headers=self.h()).json()
         self.assertEqual(job["status"], "succeeded")
-        with self.db.tenant(self.org_a) as cur:
+        with self.tenant(self.org_a) as cur:
             self.assertNotIn("raw_text", jobs.get_job(cur, job["id"])["payload"])  # text dropped after use
         self.assert_error(self.api.get(f"/api/v1/jobs/{job['id']}", headers=self.hb()), 404, "not_found")
 
@@ -689,7 +780,7 @@ class EvaluationIntegrationTests(PlatformTest):
 
     def test_flagged_posting_is_held_without_a_call(self):
         pid, post = self.profile(), self.posting(text=FLAGGED_HTML)
-        with self.db.tenant(self.org_a) as cur:  # bypass the API's 409 to test the worker's own hold
+        with self.tenant(self.org_a) as cur:  # bypass the API's 409 to test the worker's own hold
             ev = repo.create_evaluation(cur, profile_id=pid, posting_id=post, allow_flagged=False, created_by=None)
             job, _ = jobs.enqueue(cur, "evaluate_fit", payload={"evaluation_id": str(ev["id"])},
                                   idempotency_key=str(uuid.uuid4()))
@@ -729,7 +820,7 @@ class EvaluationIntegrationTests(PlatformTest):
 
 class AuditTests(PlatformTest):
     def test_chain_detects_tampering_and_rows_cannot_change(self):
-        with self.db.tenant(self.org_a) as cur:
+        with self.tenant(self.org_a) as cur:
             for i in range(3):
                 audit.append(cur, self.org_a, "test.event", actor_kind="system", details={"n": i})
             self.assertTrue(audit.verify(cur, self.org_a)["ok"])
@@ -742,7 +833,7 @@ class AuditTests(PlatformTest):
             cur.execute("UPDATE audit_events SET details = '{\"n\": 99}'::jsonb WHERE org_id = %s AND seq = 2",
                         (self.org_a,))
             cur.execute("ALTER TABLE audit_events ENABLE TRIGGER audit_events_no_update")
-        with self.db.tenant(self.org_a) as cur:
+        with self.tenant(self.org_a) as cur:
             result = audit.verify(cur, self.org_a)
         self.assertEqual((result["ok"], result["broken_at_seq"]), (False, 2))
 
@@ -755,9 +846,9 @@ class AuditTests(PlatformTest):
         self.assertEqual(details["ids"], [str(uuid.UUID(int=1))])
 
     def test_chains_are_per_tenant(self):
-        with self.db.tenant(self.org_b) as cur:
+        with self.tenant(self.org_b) as cur:
             first = audit.append(cur, self.org_b, "test.event", actor_kind="system")
-        with self.db.tenant(self.org_b) as cur:
+        with self.tenant(self.org_b) as cur:
             self.assertEqual(audit.verify(cur, self.org_b)["count"], first["seq"])
             cur.execute("SELECT count(*) AS n FROM audit_events WHERE org_id = %s", (self.org_a,))
             self.assertEqual(cur.fetchone()["n"], 0)

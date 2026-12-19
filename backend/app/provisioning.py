@@ -52,7 +52,7 @@ def main(argv=None) -> int:
         print("DATABASE_URL is not set", file=sys.stderr)
         return 2
     from .db import Database  # noqa: PLC0415
-    db = Database(url)
+    db = Database(url, owner_dsn=url)
     try:
         print(json.dumps(seed_dev(db), indent=2))
     finally:

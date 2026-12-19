@@ -51,8 +51,7 @@ def request_evaluation(cur, org_id, *, profile_id, posting_id, allow_flagged: bo
                        idempotency_key: str, actor_user_id) -> tuple[dict, dict, bool]:
     """Create a pending evaluation and queue it. The same idempotency key returns the
     first request's evaluation and job. Returns (evaluation, job, created)."""
-    cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
-                (f"evaluate:{org_id}:{idempotency_key}",))
+    cur.execute("SELECT app_tenant_lock('evaluate', %s)", (idempotency_key,))
     cur.execute("""SELECT id FROM background_jobs WHERE org_id = app_current_org() AND kind = 'evaluate_fit'
                    AND idempotency_key = %s""", (idempotency_key,))
     found = cur.fetchone()
