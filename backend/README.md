@@ -141,7 +141,8 @@ tests is synthetic, and no test calls the Claude API.
 | `db/migrations/*.sql` | Schema (0001) and tenant isolation (0002), plain SQL |
 | `db/migrate.py` | Applies migrations in order, one transaction each; refuses edited ones |
 | `db/ephemeral.py` | Throwaway local PostgreSQL on a Unix socket (tests, development) |
-| `app/db.py` | `Database.tenant(org_id)`: every query runs as `jobsearch_app` with the organization set |
+| `app/db.py` | `Database.tenant(org_id, grant)`: every query runs as `jobsearch_app` under a capability bound to that backend and transaction |
+| `app/environment.py` | Explicit `BACKEND_ENV` (no default) |
 | `app/repositories.py` | Tenant-scoped data access |
 | `app/services.py` | Posting ingestion (through `posting_guard`) and evaluation requests |
 | `app/jobs.py`, `app/worker.py` | Job queue, retry policy and handlers |
@@ -153,15 +154,61 @@ tests is synthetic, and no test calls the Claude API.
 **Tenant isolation.** Every tenant table has `org_id`, `UNIQUE (org_id, id)` and
 composite foreign keys, so no row can point at another organization's row. Row-level
 security is enabled and forced on all of them. The API and workers run every query as
-`jobsearch_app` (owns no table, cannot bypass RLS) inside a transaction that sets
-`app.org_id` with `SET LOCAL`; with no organization set, it sees nothing. Another
+`jobsearch_app` (owns no table, cannot bypass RLS) inside a transaction that enters a
+tenant capability bound to that exact backend and transaction (migration 0007): the
+transaction reports `pg_backend_pid()` and its `xid8`; a trusted login asks PostgreSQL to
+issue a capability for them (the issuer verifies in `pg_locks`/`pg_stat_activity` that the
+xid is held by that pid as `jobsearch_app_login`); `app_enter_tenant()` consumes it once;
+and `app_current_org()` re-checks pid, xid, session or lease during every RLS evaluation.
+A capability id is useless to any other backend or transaction, and dies with its
+transaction. Runtime logins do not publish their SQL text at all (migration 0008 sets the
+superuser-only `track_activities = off` on each), because psycopg2 inlines parameters and
+`pg_stat_activity.query` is visible to every backend of the same login. No caller-controlled setting takes part. User capabilities
+require a live session and active membership; there is no session-less capability in any
+environment (a CHECK constraint forbids one). Worker capabilities require a running job
+whose lease this worker's control connection holds. Another
 organization's data answers 404, like data that does not exist. Users, organizations
-and memberships are created only through the owner connection.
+and memberships are created only through trusted provisioning/authentication paths.
 
-**Authentication.** Not built yet (OIDC is planned). Without an authenticator every
-tenant endpoint answers 401. For local development, `BACKEND_DEV_AUTH=1` enables a
-header-based mode (`X-Dev-User-Id`); it is refused when `BACKEND_ENV=production`. The
-organization (`X-Organization-Id`) is checked against the database on every request.
+**Authentication.** Registration, activation, password login and logout are available
+at `POST /api/v1/auth/register`, `/auth/activate`, `/auth/login` and `/auth/logout`.
+Passwords use Argon2id; browser sessions are random opaque tokens stored only as
+SHA-256 hashes, expire after 12 hours and can be revoked. Cookie writes require
+same-origin, a double-submit CSRF header and a CSRF digest bound to the active session.
+Login throttling is shared through PostgreSQL across API workers, keyed by HMAC of
+account and IP. Password registration creates a disabled account. Authentication tests
+inject a synthetic activation token through a fixture and verify activation without
+exposing the token in the registration response. Production password registration
+fails closed until an email verification provider is configured. Platform admins can
+activate or deactivate accounts at `POST /api/v1/platform/users/{user_id}/status`;
+deactivation revokes existing sessions.
+
+OIDC authorization code flow is implemented with Authlib OAuth2 authorization URL
+generation, PKCE S256, one-use database state, browser binding, nonce validation,
+trusted discovery metadata checks, JOSERFC signature verification, and issuer, audience,
+expiry, issued-at and verified-email checks. A new external subject is never silently
+attached to an existing email account. The flow is tested against an offline mock
+provider. It is not production-configured. Production requires `OIDC_ISSUER`,
+`OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URI`,
+`OIDC_AUTHORIZATION_ENDPOINT`, `OIDC_TOKEN_ENDPOINT`, `OIDC_JWKS_URI`, and
+`BACKEND_RATE_LIMIT_SECRET`; `OIDC_METADATA_URL` can override the standard discovery
+URL. All production OIDC URLs must use HTTPS, and the rate-limit key must be at least
+32 characters. Supply secrets through a secrets manager; no provider credentials are
+included.
+
+Membership roles retain their existing `owner/admin/member/viewer` meanings and remain
+the permission ceiling. Existing memberships retain the compatibility `legacy`
+application role and keep their prior API permissions until explicitly assigned an
+application role. Separate app roles are `candidate`, `recruiter`, and
+`organization_admin`; platform admins are explicit rows in `platform_administrators`.
+Recruiters can create job sources and postings; candidates can create profiles,
+evaluations and applications; organization admins can manage member app roles only
+when their legacy membership is also `owner` or `admin`. Platform admins have separate
+platform endpoints and do not bypass tenant membership or RLS for tenant data.
+Bootstrap the first organization admin and platform admin through the schema-owner
+provisioning channel: explicitly set `organization_members.app_role='organization_admin'`
+for a verified active owner/admin, and add approved platform user ids to
+`platform_administrators`. Those tables are not writable by the API role.
 
 **Jobs.** `queued -> running -> succeeded | failed | dead`, with leases, so a job
 whose worker dies is picked up again. Idempotency keys are unique per organization and
@@ -191,7 +238,11 @@ credentials are dropped or redacted.
 | Method and path | |
 |---|---|
 | `GET /health`, `GET /ready` | Liveness; database and migration check (503 when not ready) |
-| `GET /me` | Caller, organization and role |
+| `POST /auth/register`, `/auth/activate`, `/auth/login`, `/auth/logout` | Account lifecycle and browser sessions |
+| `GET /auth/organizations`, `/me` | Active organizations, caller, organization and roles |
+| `GET /platform/admin`; `POST /platform/users/{id}/status` | Platform admin check; activate/deactivate account |
+| `POST /organizations/{org}/members/{user}/role` | Organization admin role assignment |
+| `GET /auth/oidc/start`, `/auth/oidc/callback` | OIDC authorization code flow (when configured) |
 | `GET, POST /candidate-profiles`; `GET, PATCH, DELETE /candidate-profiles/{id}` | Candidate profiles |
 | `GET, POST /candidate-profiles/{id}/resumes` | Resume metadata (no contents) |
 | `GET, POST /job-sources` | Where postings come from |
@@ -215,13 +266,105 @@ python3 - <<'PY'
 from backend.db.ephemeral import EphemeralPostgres
 pg = EphemeralPostgres().start(); print(pg.create_database("jobsearch")); print("data dir:", pg.dir)
 PY
+export BACKEND_ENV=development                                # required: production, development or test
 export DATABASE_URL="host=/tmp/pgXXXX port=54329 dbname=jobsearch user=postgres"   # from the output
 python3 -m backend.db.migrate                                # apply migrations
 python3 -m backend.app.provisioning seed-dev                 # synthetic org, owner and viewer ids
+export APP_DATABASE_URL="host=/tmp/pgXXXX port=54329 dbname=jobsearch user=jobsearch_app_login"
+export AUTH_DATABASE_URL="host=/tmp/pgXXXX port=54329 dbname=jobsearch user=jobsearch_auth_login"
+export WORKER_DATABASE_URL="host=/tmp/pgXXXX port=54329 dbname=jobsearch user=jobsearch_worker_login"
 BACKEND_DEV_AUTH=1 python3 -m uvicorn backend.api.app:app --port 8000
 python3 -m backend.app.worker --loop                         # second terminal; no AI provider
 curl -s localhost:8000/api/v1/ready
 ```
 
 Tests: `python3 -B -m unittest tests.test_backend_platform` (starts and removes its own
-throwaway PostgreSQL).
+throwaway PostgreSQL). Phase 3 authentication tests: `python3 -B -m unittest tests.test_backend_auth`;
+capability, worker-identity and role-hardening tests: `python3 -B -m unittest tests.test_backend_capabilities`.
+Full suite: `python3 -B -m unittest discover -s tests` (local socket access is required by
+the throwaway PostgreSQL and loopback fixture tests).
+
+For session authentication locally, start the API without `BACKEND_DEV_AUTH=1`; password
+registration additionally needs `BACKEND_PASSWORD_REGISTRATION=1` and is refused in production. The
+registration endpoint intentionally does not return an activation token; automated
+authentication tests inject a synthetic token through a fixture and POST it to
+`/api/v1/auth/activate`. A local email delivery workflow is still required for manual
+password-account activation. After activation, log in and use the returned organization
+id in `X-Organization-Id`. The response `Set-Cookie` values contain the session and CSRF
+cookies. Dev header authentication is for local tests only and is refused in production.
+
+### Database roles and migrations
+
+| Role | Kind | Used by | May do |
+|---|---|---|---|
+| `jobsearch_app_login` | LOGIN, NOINHERIT | API and worker data access | `SET ROLE jobsearch_app` only |
+| `jobsearch_app` | NOLOGIN | (assumed by the above) | Tenant tables under FORCE RLS; `app_enter_tenant()`, `app_current_org()`, `app_tenant_lock()`, `app_holds_job()` |
+| `jobsearch_auth_login` | LOGIN, NOINHERIT | API authentication component only | Authentication functions, membership lookups, user-session capability issuance |
+| `jobsearch_worker_login` | LOGIN, NOINHERIT | Worker control connection only | `worker_claim_job()`, `worker_issue_tenant_context()`; no table access |
+| `jobsearch_auth_owner` | NOLOGIN, NOINHERIT | Nobody (owner) | Owns every SECURITY DEFINER function and `auth_tenant_contexts` |
+
+All are NOSUPERUSER, NOCREATEDB, NOCREATEROLE, NOBYPASSRLS and NOREPLICATION; the only
+membership is `jobsearch_app_login` → `jobsearch_app`. Migrations refuse unsafe
+pre-existing roles, and every API and worker transaction re-reads its login's identity,
+attributes and memberships (`Database._check_login`) and fails closed on any change.
+Startup verifies every configured login. Migration 0007 checks that every SECURITY
+DEFINER function is owned by `jobsearch_auth_owner`, pins `search_path`, has no PUBLIC
+execution and exactly the expected grantee.
+
+A login can change its own role-level defaults (`ALTER ROLE <itself> SET ...`) and
+PostgreSQL cannot forbid it. The only default a runtime login may have is
+`track_activities=off` (0008): any other, in the catalog or in the settings a session
+started with, makes `_check_login` refuse and discard the connection, and makes
+migration 0008 refuse to run. Review such a setting as a sign of compromise, then
+`ALTER ROLE <login> RESET <name>` as a superuser (never `RESET ALL`, which also removes
+`track_activities`); the processes recover on their next connection.
+
+No runtime role can take a PostgreSQL advisory lock (0008 revokes them from PUBLIC):
+they are database-wide, so any login could have held another tenant's key and stalled
+its writes. Tenant code locks through `app_tenant_lock(scope[, key])`, which only locks
+keys of the caller's current tenant and gives up after 5 seconds.
+
+Only the transaction of the worker holding a job may update that job (0009, a restrictive
+row-level policy): a user can queue and read jobs but not change their status or lease.
+Runtime logins cannot cancel or terminate other backends either. PostgreSQL scopes that
+revoke to one database, so give the runtime logins access to this database only: one
+`pg_hba.conf` line per login naming it, or `REVOKE CONNECT` from PUBLIC on every other
+database of the cluster, `postgres` and `template1` included.
+
+The worker never holds the authentication login. Its identity is a 256-bit key that its
+control backend generates server-side (`jobsearch.worker_lease_key`, never in SQL text,
+unreadable by other backends); claims store its hash on the lease. A reconnect is a new
+identity: leases held under the old one cannot be entered and are retried after expiry.
+
+**Migration privileges.** Migrations create roles, change function ownership and
+reference cluster-wide roles, so today they must run as a superuser (`DATABASE_URL`).
+A non-superuser migration role is not supported yet: `ALTER ... OWNER TO
+jobsearch_auth_owner` needs membership in that role, and 0006/0007 deliberately refuse
+any membership involving it (PostgreSQL 16 also grants a CREATEROLE creator membership
+automatically). On managed PostgreSQL without a superuser, the safe route is a future
+migration that explicitly allow-lists one named migration role and revokes its
+membership at the end; do not weaken the existing checks. Roles are cluster-wide: use
+one cluster per environment, or distinct credentials per database.
+
+`DATABASE_URL` remains a migration/provisioning connection and must never be used as
+the production API or worker runtime connection. Production must set `BACKEND_ENV=production`
+(there is no default: a missing or unknown value refuses to start), `APP_DATABASE_URL`,
+`AUTH_DATABASE_URL` (API), `WORKER_DATABASE_URL` (worker) and `BACKEND_RATE_LIMIT_SECRET`
+(at least 32 random characters). Production cookies are always `Secure`.
+Provision credentials for the three login roles outside the migration process;
+migrations intentionally create no credentials. A login can always change its own
+password in PostgreSQL, so production should authenticate runtime logins by client
+certificate or cloud IAM (`pg_hba.conf` `cert`, RDS/Cloud SQL IAM), where a changed
+password has no effect, and alert on role changes in the server log
+(`log_statement = 'ddl'`). With `track_activities` off, `pg_stat_activity` shows these
+logins' backends and states but not their queries; use `pg_stat_statements` or the log
+for query-level monitoring.
+
+**Upgrading to 0008.** Stop the API and the worker first: code from before 0008 takes
+advisory locks directly and is refused afterwards. 0008 needs a superuser, and refuses
+to run while a runtime login has role-level settings it may have set itself. 0009 also needs
+a superuser. Local ephemeral
+PostgreSQL uses trust authentication, so the role-specific DSNs above need no
+password. Account activation is synthetic in development; production password
+registration remains disabled until a real email-verification provider and delivery
+workflow are configured.

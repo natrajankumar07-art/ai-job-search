@@ -62,7 +62,8 @@ def append(cur, org_id, action: str, *, actor_kind: str, actor_user_id=None, tar
            target_id=None, details: dict | None = None) -> dict:
     """Append one event in the caller's tenant transaction. Serialized per organization."""
     org = str(org_id)
-    cur.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", ("audit:" + org,))
+    # Per-tenant lock through app_tenant_lock (0008): no login can hold another tenant's key.
+    cur.execute("SELECT app_tenant_lock('audit')")
     cur.execute("SELECT seq, hash FROM audit_events WHERE org_id = %s ORDER BY seq DESC LIMIT 1", (org,))
     last = cur.fetchone()
     seq = (last["seq"] + 1) if last else 1
