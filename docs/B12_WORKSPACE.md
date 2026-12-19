@@ -66,5 +66,26 @@ Owner and contact: Kumar Natrajan, natrajan@iitkalumni.org
 
 ## Run it locally
 
-`python3 dashboard/workspace.py --web-origin http://127.0.0.1:4321` starts the API with synthetic accounts and a throwaway
-database. Build `b12/src` with Vite, React 19 and Tailwind 4, `PUBLIC_API_BASE=http://127.0.0.1:8770`, on port 4321.
+Real data, real worker, real provider (nothing seeded or synthetic):
+
+```bash
+# Terminal 1: PostgreSQL (kept in ~/.ai-job-search/pg), migrations, API on :8770, worker
+export GROQ_API_KEY=...  GROQ_FREE_PLAN=1        # or ANTHROPIC_API_KEY and --provider anthropic
+python3 tools/local_stack.py run --provider groq-free
+# Terminal 2: one account (asks for the password)
+python3 tools/local_stack.py create-account --email you@example.com --name "Your Name"
+# Terminal 3: the workspace page, built from the unchanged b12/src files
+cd b12/local && npm install && echo "PUBLIC_API_BASE=http://127.0.0.1:8770" > .env.local && npm run dev
+```
+
+Open http://127.0.0.1:4321, sign in, save your profile, search the job boards on Jobs, then Evaluate with AI.
+The Agent and Approvals tabs still run on the synthetic catalogue in `dashboard/agent.py` and say so.
+
+The launcher supervises the worker: it restarts it up to 3 times in 5 minutes. After that, `GET /api/v1/ready` returns
+503 with `"checks": {"worker": false}`, Evaluate with AI is refused with a `worker_unavailable` error, and a queued
+evaluation the page is waiting on is reported as stuck. Queued evaluations stay in the database and run after a restart.
+The database socket folder (`~/.ai-job-search/pg` by default) must belong to you; the launcher sets it to 700 on every
+start and creates the socket owner-only. Tests: `python3 -B -m unittest tests.test_local_stack`.
+
+`python3 dashboard/workspace.py --web-origin http://127.0.0.1:4321` is the older prototype: synthetic accounts and a
+throwaway database.
