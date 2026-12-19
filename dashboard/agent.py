@@ -98,7 +98,10 @@ FILLER = STOP | {"any", "all", "pure", "purely", "mainly", "mostly", "only", "th
                  "companies", "company", "location", "locations", "based", "work", "anything", "not", "no", "limited",
                  "am", "i'm", "do", "anywhere", "must", "have", "also", "as", "well", "priorities", "priority"}
 MARKERS = re.compile(
-    r"\b(?P<no>exclu(?:sions?|des?|ded|ding)|avoid(?:ing)?|without|except(?: for)?|skip|other than|rather than"
+    r"\b(?P<no>(?:any(?:thing)?|everything|all) but|nothing (?:in|at|with|from|involving)"
+    r"|refuse(?: to (?:work|be) (?:in|at|with|for))?|outside(?: of)?(?= (?:the )?(?:uae|united arab|ksa|saudi|dubai|abu dhabi|riyadh)\b)"
+    r"|deal[- ]?breakers?(?=\s*(?::|are\b|include\b))"
+    r"|exclu(?:sions?|des?|ded|ding)|avoid(?:ing)?|without|except(?: for)?|skip|other than|rather than"
     r"|instead of|(?:not|don't|dont|never|no)(?![-'])"
     r"(?! (?:only|just|limited|necessarily|preference|(?:location |type )?(?:preference|restriction)s?)\b)"
     r"(?: (?:want|wish) to (?:see|be shown)\b| (?:to )?(?:want|include|including|show|see|find|prefer|consider|interested in|looking for|target)\b)?"
@@ -107,6 +110,13 @@ MARKERS = re.compile(
     r"|find|(?<=[,;] )only|but|however|target(?:ing)?)\b"
     r"|(?P<end>[.!?](?=\s|$))"
     r"|(?P<back>,\s*(?=(?:(?:based |located )?in|preferably|ideally)\b))", re.I)
+
+# "sales is a deal-breaker": the excluded term comes before the marker.
+DEAL_BREAKER = re.compile(r"(?:\b(?:but|however)\b|(?<=[.;:!?\n])|^)?((?:(?!\b(?:but|however)\b)[^.;:!?\n])*?)"
+                          r"\s+(is|are)\s+(?:an?\s+)?(?:absolute\s+|hard\s+)?deal[- ]?breakers?\b", re.I)
+# Countries a candidate may name, as the cities used in the postings.
+COUNTRIES = {"saudi arabia": ("Riyadh",), "ksa": ("Riyadh",), "uae": ("Dubai", "Abu Dhabi"),
+             "united arab emirates": ("Dubai", "Abu Dhabi")}
 
 
 def _norm(s: str) -> str:
@@ -142,6 +152,11 @@ def split_goal(goal: str) -> tuple[str, list[str]]:
     """Separate the wanted text from the excluded terms. A marker such as "no", "avoid" or
     "exclude" starts an exclusion list; it ends at a full stop or at a positive marker."""
     text = goal.replace("\u2019", "'")
+    text = re.sub(r"\s+(?:is|are)(?: not|n't)(?: an?)? deal[- ]?breakers?\b", " . ", text, flags=re.I)
+    # "is" takes only the last listed item ("AI strategy, sales is ..."), "are" takes the list.
+    text = DEAL_BREAKER.sub(lambda m: (f"{m[1]} . exclude . " if not m[1].strip() else
+                                       f" . exclude {m[1]} . " if m[2].lower() == "are" or "," not in m[1] else
+                                       "{0} . exclude {2} . ".format(*m[1].rpartition(","))), text)
     wanted, excluded, positive, pos = [], [], True, 0
     for m in [*MARKERS.finditer(text), None]:
         (wanted if positive else excluded).append(text[pos:m.start() if m else len(text)])
@@ -177,6 +192,7 @@ def excluded_by(job: dict, term: str) -> bool:
     skills (exact phrase), or title and company (word forms allowed)."""
     words = _tokens(term)
     return (words in (_tokens(job["location"]), _tokens(job["employment_type"]))
+            or job["location"] in COUNTRIES.get(" ".join(words), ())
             or any(_contains(_tokens(s), words) for s in job["required"])
             or any(_contains(_tokens(job[k]), words, _same_word) for k in ("title", "company")))
 

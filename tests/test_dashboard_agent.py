@@ -59,11 +59,27 @@ class AgentLogicTests(unittest.TestCase):
             ("I do not want to be shown sales jobs", [], ["sales"]),
             ("AI strategy, not limited to Dubai", ["ai", "strategy"], []),
             ("AI strategy. Exclusions: none", ["ai", "strategy"], []),
+            ("AI strategy roles; sales is a deal-breaker", ["ai", "strategy"], ["sales"]),
+            ("AI strategy, sales is a deal-breaker", ["ai", "strategy"], ["sales"]),
+            ("Sales, contract and Arabic are deal-breakers", [], ["sales", "contract", "arabic"]),
+            ("AI strategy. Deal-breakers: sales, Arabic", ["ai", "strategy"], ["sales", "arabic"]),
+            ("Sales is not a deal-breaker, AI strategy roles", ["sales", "ai", "strategy"], []),
+            ("Anything but engineering roles", [], ["engineering"]),
+            ("AI strategy. I refuse to work in sales", ["ai", "strategy"], ["sales"]),
+            ("AI strategy and outside sales", ["ai", "strategy", "outside", "sales"], []),
         ):
             with self.subTest(goal=goal):
                 parsed = agent.parse_goal(goal)
                 self.assertEqual((parsed["keywords"], parsed["exclusions"]), (keywords, exclusions))
         self.assertEqual(agent.parse_goal("AI roles, not in Riyadh, no contract")["locations"], [])
+
+    def test_an_excluded_country_covers_its_cities(self):
+        for goal, gone in (("AI roles, nothing in Saudi Arabia", {"j04", "j06"}),
+                           ("AI roles outside the UAE", {"j01", "j03", "j05", "j07", "j09", "j10"})):
+            with self.subTest(goal=goal):
+                run = agent.run(goal)
+                self.assertFalse({r["job"]["id"] for r in run["results"]} & gone)
+                self.assertTrue(all(x["enforced"] for x in run["exclusions"]))
 
     def test_exclusions_are_enforced_and_counted(self):
         run = agent.run("AI roles. Exclude sales, engineering, contract, Riyadh and visa sponsorship")
