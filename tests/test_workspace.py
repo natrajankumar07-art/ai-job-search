@@ -65,7 +65,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertLess(page.index("AI Transformation Manager"), page.index("Machine Learning Engineer"))
         self.assertIn("Could not check: night shifts", page)
         self.assertIn("Sales Development Representative, AI", page.split("Excluded jobs")[1])
-        self.assertIn("You excluded: sales", page)
+        self.assertIn('You excluded "sales": mainly sales: 3 of 4 responsibilities', page)
         self.assertNotIn("Sales Development", page.split("Excluded jobs")[0])
         self.assertIn("Score breakdown", b.get("/job/j01").text)
         for job, decision in (("j01", "approved"), ("j05", "declined")):

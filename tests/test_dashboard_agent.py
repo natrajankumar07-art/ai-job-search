@@ -96,6 +96,47 @@ class AgentLogicTests(unittest.TestCase):
         self.assertTrue(run["widened"])
         self.assertNotIn("j10", {r["job"]["id"] for r in run["results"]})
 
+    def test_excluded_work_is_judged_on_what_the_job_mainly_is(self):
+        gone = lambda goal: {x["job"]["id"] for x in agent.run(goal)["removed"]}
+        self.assertEqual(gone("AI roles. Exclude pure software engineering, deep ML research and sales-only roles."),
+                         {"j04", "j10", "j11"})
+        for goal, ids in (("no sales", {"j10"}), ("exclude outbound sales", {"j10"}), ("avoid AI/ML research", {"j11"}),
+                          ("no hands-on coding", {"j04"}), ("exclude deep ML", {"j04", "j11"}),
+                          ("exclude ML engineering", {"j04"}), ("exclude sales operations", set())):
+            with self.subTest(goal=goal):
+                self.assertEqual(gone(goal), ids)  # j12 mentions sales and ML engineering and always stays
+        job = {**agent.job("j04"), "title": "Research Engineer Programme Manager", "category": "Program management",
+               "responsibilities": ["Plan the roadmap", "Work with ML engineers to deploy models", "Report risks"]}
+        self.assertEqual(agent.exclusion_reason(job, "software engineering"), "")
+        bare = {**agent.job("j04"), "responsibilities": []}
+        self.assertIn('title "Machine Learning Engineer"', agent.exclusion_reason(bare, "software engineering"))
+
+    def test_every_removed_job_states_its_reason(self):
+        run = agent.run("AI roles. Exclude sales-only roles, Riyadh and contract")
+        self.assertTrue(run["removed"])
+        self.assertTrue(all(r["phrase"] and r["reason"] for x in run["removed"] for r in x["reasons"]))
+        sdr = next(x for x in run["removed"] if x["job"]["id"] == "j10")
+        self.assertEqual(sdr["reasons"][0]["phrase"], "sales-only roles")
+        self.assertIn("cold calls", sdr["reasons"][0]["reason"])
+
+    def test_hyphens_phrases_lists_and_headings_are_kept_whole(self):
+        goal = ("AI strategy roles\r\nExclude:\r\n- Pure software engineering\r\n2. Deep ML research\r\n"
+                "- Sales-only roles\r\n\r\nPreferred locations: Dubai, Abu Dhabi\r\nEmployment type: Full-time")
+        parsed = agent.parse_goal(goal)
+        self.assertEqual(list(parsed["phrases"].values()),
+                         ["Pure software engineering", "Deep ML research", "Sales-only roles"])
+        self.assertEqual((parsed["locations"], parsed["employment_types"]), (["Abu Dhabi", "Dubai"], ["Full-time"]))
+        parsed = agent.parse_goal("AI roles. Exclude sales-focused roles, customer-focused support and contract")
+        self.assertEqual(parsed["exclusions"], ["sales focused", "customer focused support", "contract"])
+
+    def test_a_goal_past_the_old_limit_is_not_cut_and_a_cut_never_splits_a_word(self):
+        goal = "AI strategy. " + "Governance matters. " * 49 + "Exclude contract, sales-only roles"
+        self.assertGreater(len(goal), 1000)  # the old limit ended this goal inside "sales-only"
+        self.assertEqual(agent.parse_goal(agent.clip_goal(goal))["phrases"]["sales"], "sales-only roles")
+        run = agent.run("word " * 799 + "ab sales-only")
+        self.assertTrue(run["shortened"])
+        self.assertTrue(run["goal"].endswith(" ab"))
+
     def test_goal_priorities_break_ties_only(self):
         top = [r["job"]["id"] for r in agent.run("ventures", q="")["results"]]
         self.assertEqual(top, ["j05"])
@@ -108,7 +149,7 @@ class AgentLogicTests(unittest.TestCase):
         run = agent.run(goal)
         self.assertEqual(run["goal"], goal)
         self.assertEqual(run["parsed"]["exclusions"], ["sales"])
-        run = agent.run("\U0001f600" * 1000)
+        run = agent.run("\U0001f600" * 2000)
         self.assertIn("shortened", run["log"][0][3])
 
     def test_search_filters(self):
@@ -218,7 +259,9 @@ class AgentServerTests(Phase3Server):
         self.assertIn("AI Transformation Manager", page)  # Dubai
         self.assertIn("sales (1 removed)", page)
         self.assertIn("Exclusions NOT enforced: night shifts.", page)
-        self.assertNotIn("Sales Development Representative", page)
+        shown, removed = page.split("<h2>Excluded jobs</h2>")
+        self.assertNotIn("Sales Development Representative", shown)
+        self.assertIn('You excluded "sales": mainly sales', removed)
         self.assertIn(f'value="{goal}"', page)
         self.assertIn("synthetic demo data", page)
         resp = self.post("/agent/decide", {"job": "j01", "decision": "approved", "goal": goal,
@@ -230,7 +273,7 @@ class AgentServerTests(Phase3Server):
         self.assertIn('<option value="Riyadh" selected>', page)
         self.assertIn("location=Riyadh;", page)
         page = self.body(self.get("/agent?goal=&q=&location=&type=", cookie=cookie))
-        self.assertIn("10 matched the search, 0 removed by exclusions, 10 kept.", page)
+        self.assertIn("12 matched the search, 0 removed by exclusions, 12 kept.", page)
 
     def test_longest_goal_still_fits_the_decision_form(self):
         cookie = self.session()

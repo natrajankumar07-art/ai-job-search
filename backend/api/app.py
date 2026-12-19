@@ -696,7 +696,7 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
                      "priorities": {k: run["parsed"][k] for k in ("keywords", "locations", "employment_types")},
                      "exclusions": run["exclusions"], "catalogue_size": len(job_agent.JOBS),
                      "matched": run["matched"], "excluded": run["excluded"],
-                     "removed": run["removed"], "widened": run["widened"],
+                     "removed": run["removed"], "shortened": run["shortened"], "widened": run["widened"],
                      "activity": [dict(zip(("step", "tool", "input", "output"), row)) for row in run["log"]],
                      "results": [{**r, "explanation": job_agent.explain(r)} for r in run["results"]]})
 

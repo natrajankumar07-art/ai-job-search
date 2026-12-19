@@ -36,7 +36,7 @@ class Activate(Body):
 
 
 class AgentRun(Body):
-    goal: str = Field(default="", max_length=1000)
+    goal: str = Field(default="", max_length=4000)
     q: str = Field(default="", max_length=80)
     location: str = Field(default="", max_length=80)
     employment_type: str = Field(default="", max_length=80)

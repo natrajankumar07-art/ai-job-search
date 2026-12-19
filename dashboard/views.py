@@ -56,6 +56,7 @@ ol.journey .failed,ol.journey .stopped{border-top-color:var(--bad);background:#f
 form.agentform{display:grid;grid-template-columns:2fr 1fr 1fr 1fr auto;gap:10px;align-items:end;background:var(--card);
 border:1px solid var(--line);border-radius:8px;padding:14px;margin:0 0 18px}
 form.agentform label{display:flex;flex-direction:column;font-size:12px;color:var(--muted);gap:4px}
+form.agentform .wide{grid-column:1/-1}form.agentform textarea{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:6px;resize:vertical}
 form.agentform input,form.agentform select{font:inherit;padding:6px 8px;border:1px solid var(--line);border-radius:6px}
 form.agentform button{padding:8px 14px}
 meter{width:70px;vertical-align:middle}.pipe{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px}

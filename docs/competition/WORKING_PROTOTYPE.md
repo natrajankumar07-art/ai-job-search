@@ -20,7 +20,7 @@ deletes its database, so each start is a clean demo. Saved decisions last for th
 1. Open <http://127.0.0.1:8770>. Signed out, every page leads to **Sign in**.
 2. Sign in as `candidate@example.test`. Open **Profile** to show the stored profile and preferences.
 3. Open **Agent**, enter `AI roles in Dubai. Exclude sales and night shifts` and run it.
-   Expect 10 jobs searched, 9 matched, 1 removed, and a note that "night shifts" could not be checked.
+   Expect 12 jobs searched, 11 matched, 1 removed, and a note that "night shifts" could not be checked.
 4. Scroll to **Excluded jobs**: the sales role, with the reason.
 5. Open **AI Transformation Manager** for the explanation and score breakdown. **Approve** it.
 6. Go back to **Agent**, run again and **Reject** Founder's Office Associate. **Decisions** lists both.

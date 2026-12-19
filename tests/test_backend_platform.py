@@ -606,7 +606,7 @@ class AgentApiTests(PlatformTest):
         self.assertEqual(post(self.DECISIONS, {**approve, "job_id": "j10"}, self.h()), 409)  # weak match
         self.assertEqual(post(self.DECISIONS, {**approve, "job_id": "j99"}, self.h()), 409)
         self.assertEqual(post(self.DECISIONS, {**approve, "decision": "submitted"}, self.h()), 422)
-        self.assertEqual(post(self.RUNS, {"goal": "x" * 1001}, self.h()), 422)
+        self.assertEqual(post(self.RUNS, {"goal": "x" * 4001}, self.h()), 422)
 
 
 # --- background jobs ---------------------------------------------------------------------

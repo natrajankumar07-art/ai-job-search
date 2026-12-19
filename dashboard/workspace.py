@@ -27,7 +27,7 @@ from starlette.responses import HTMLResponse, RedirectResponse, Response  # noqa
 from starlette.routing import Mount, Route  # noqa: E402
 
 from dashboard import views  # noqa: E402
-from dashboard.agent_views import band, bar, meter, select  # noqa: E402
+from dashboard.agent_views import band, bar, meter, reasons, select  # noqa: E402
 from dashboard.server import SECURITY_HEADERS  # noqa: E402
 from dashboard.views import badge, e, form, table  # noqa: E402
 
@@ -93,6 +93,8 @@ def inputs(source) -> dict:
 
 
 async def run_agent(s: Session, given: dict) -> dict:
+    if len(given.get("goal", "")) > 4000:
+        raise Refused(422, "your goal is longer than 4,000 characters. Shorten it so that no instruction is lost")
     return await s.data("POST", "/agent/runs", csrf=s.csrf, json={
         "goal": given.get("goal", ""), "q": given.get("q", ""), "location": given.get("location", ""),
         "employment_type": given.get("type", "")})
@@ -113,7 +115,7 @@ def decision_controls(r: dict, given: dict, csrf: str, decided: dict) -> str:
     done = decided.get(r["job"]["id"])
     if r["band"] == "Weak match":
         return "<span class=muted>Weak match: no action proposed</span>"
-    fields = {"job": r["job"]["id"], **given}
+    fields = {"job": r["job"]["id"]}
     current = f'{decided_badge(done["decision"])} <span class=muted>audit #{done["audit_seq"]}</span>' if done else ""
     return current + "".join(
         form("/decide", csrf, label, {**fields, "decision": choice}, primary=choice == "approved")
@@ -127,8 +129,8 @@ def decided_badge(decision: str) -> str:
 def agent_body(run: dict | None, options: dict, given: dict, csrf: str, decided: dict) -> str:
     body = ("<h1>Job search agent</h1><p class=sub>Say what you want and what you refuse. The agent ranks and explains; "
             "you decide.</p>" + BANNER + f"""<form class=agentform method=get action="/">
-<label>Job-search goal<input name=goal maxlength=1000 value="{e(given.get('goal', ''))}"
- placeholder="AI roles in Dubai. Exclude sales and night shifts"></label>
+<label class=wide>Job-search goal<textarea name=goal rows=3
+ placeholder="AI roles in Dubai. Exclude sales-only roles and deep ML research">{e(given.get('goal', ''))}</textarea></label>
 <label>Title or company<input name=q maxlength=80 value="{e(given.get('q', ''))}"></label>
 {select('location', options['locations'], given.get('location', ''), 'location')}
 {select('type', options['employment_types'], given.get('type', ''), 'employment type')}
@@ -149,15 +151,18 @@ def agent_body(run: dict | None, options: dict, given: dict, csrf: str, decided:
     body += "<div class=grid>" + "".join(f"<div class=kpi><b>{v}</b><span>{k}</span></div>" for k, v in (
         ("Jobs searched", run["catalogue_size"]), ("Matched the search", run["matched"]),
         ("Removed by your exclusions", run["excluded"]), ("Waiting for you", waiting))) + "</div>"
-    unchecked = [x["term"] for x in run["exclusions"] if not x["enforced"]]
+    unchecked = [x["phrase"] for x in run["exclusions"] if not x["enforced"]]
     if unchecked:
         body += (f'<div class=note><b>Could not check: {e(", ".join(unchecked))}.</b> No posting mentions this, so the agent '
                  'cannot exclude it. Please check these jobs yourself.</div>')
+    if run["shortened"]:
+        body += ("<div class=note role=alert><b>Your goal was too long and its end was not read.</b> "
+                 "Shorten it and run again, or an exclusion may be missed.</div>")
     if run["widened"]:
         body += "<div class=note>No job matched your goal's words, so the search was widened.</div>"
     body += "<h2>Ranked recommendations</h2>" + (cards or "<p class=muted>No job is left. Clear a filter or an exclusion.</p>")
     body += "<h2>Excluded jobs</h2>" + table(["Job", "Company", "Location", "Why it was excluded"], [
-        [e(x["job"]["title"]), e(x["job"]["company"]), e(x["job"]["location"]), "You excluded: " + e(", ".join(x["terms"]))]
+        [e(x["job"]["title"]), e(x["job"]["company"]), e(x["job"]["location"]), reasons(x)]
         for x in run["removed"]], "No job was removed by an exclusion.")
     body += "<h2>What the agent did</h2>" + table(["Step", "Input", "Output"], [
         [e(a["step"]), e(a["input"]), e(a["output"])] for a in run["activity"]])
