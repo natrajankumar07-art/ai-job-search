@@ -24,6 +24,7 @@ import logging
 import os
 import secrets
 import uuid
+from pathlib import Path
 
 from pydantic import ValidationError
 from starlette.applications import Starlette
@@ -34,6 +35,7 @@ from starlette.responses import JSONResponse, Response, RedirectResponse
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.routing import Route
+from starlette.staticfiles import StaticFiles
 
 from backend.app import audit, discovery, jobs, mailer as mail, matching, repositories as repo, services, usage
 from backend.app.db import SessionGrant, TenantRequired
@@ -1015,6 +1017,10 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
         ApiError: on_api_error, services.ServiceError: on_service_error, HTTPException: on_http_error,
         TenantRequired: on_tenant_required, Exception: on_unexpected})
     application.state.db = db
+    # Vercel's Starlette app receives requests that are not promoted to CDN static
+    # files. Keep the workspace under its own prefix; API routes remain unchanged.
+    workspace_dir = Path.cwd() / "public" / "app"
+    application.mount("/app", StaticFiles(directory=workspace_dir, html=True, check_dir=False), name="workspace")
 
     async def cookie_csrf_guard(request, call_next):
         if request.cookies.get("session") and request.method not in {"GET", "HEAD", "OPTIONS"}:
