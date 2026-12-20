@@ -729,7 +729,9 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
                 row = repo.create_application(cur, profile_id=data.profile_id, posting_id=data.posting_id,
                                               status=data.status, created_by=p.user_id)
                 audit.append(cur, p.org_id, "application.created", actor_kind="user", actor_user_id=p.user_id,
-                             target_type="application", target_id=row["id"], details={"status": data.status})
+                             target_type="application", target_id=row["id"],
+                             details={"status": data.status, "user_approved": True,
+                                      "profile_id": str(data.profile_id), "posting_id": str(data.posting_id)})
             return JSON(row, status_code=201)
         p = reader(request, {"candidate", "organization_admin"})
         status = request.query_params.get("status")
@@ -879,12 +881,17 @@ def create_app(db, *, authenticator: Authenticator | None = None, environment: s
                 try:
                     _, created = services.ingest_posting(
                         cur, p.org_id, raw_text=x["text"], title=x["title"], company=x["company"], location=x["location"],
-                        url=x["url"], source_id=sources[x["board"]], posted_at=x["posted_at"], actor_user_id=p.user_id)
+                        url=x["url"], source_id=sources[x["board"]], posted_at=x["posted_at"],
+                        retrieved_at=x["retrieved_at"], actor_user_id=p.user_id)
                 except services.ServiceError:  # no readable text: nothing to store
                     skipped += 1
                     continue
                 new, known = new + created, known + (not created)
-            summary = {"boards": len(data.boards), "matched": found["matched"], "new": new, "known": known, "skipped": skipped}
+            summary = {"boards": len(data.boards), "matched": found["matched"], "new": new, "known": known, "skipped": skipped,
+                       "board_failures": [{"board": b["board"], "listing_error": b["error"],
+                                           "detail_failures": b["detail_failures"],
+                                           "detail_error_types": b["detail_error_types"]}
+                                          for b in found["boards"] if b["error"] or b["detail_failures"]]}
             audit.append(cur, p.org_id, "discovery.completed", actor_kind="user", actor_user_id=p.user_id, details=summary)
         return JSON({**summary, "fetched": len(found["postings"]), "limit": discovery.MAX_RESULTS, "boards": found["boards"]},
                     status_code=201)

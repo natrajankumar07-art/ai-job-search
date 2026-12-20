@@ -2,10 +2,10 @@ import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from
 import { Bot, BriefcaseBusiness, CheckCheck, ClipboardList, LayoutDashboard, Search, ScrollText, ShieldCheck, Sparkles, UserCircle, UserRound, type LucideIcon } from 'lucide-react';
 import { API_ROOT, ApiError, clearCsrfToken, refreshCsrf, request } from '../lib/api';
 
-type Tab = 'Overview' | 'Jobs' | 'Profile and preferences' | 'Agent' | 'Approvals' | 'Applications' | 'Audit history' | 'Account';
+type Tab = 'Overview' | 'Live AI Agent' | 'Profile and preferences' | 'Synthetic agent demo' | 'Approvals' | 'Applications' | 'Audit history' | 'Account';
 type AnyRecord = Record<string, any>;
-const tabs: Tab[] = ['Overview', 'Jobs', 'Profile and preferences', 'Agent', 'Approvals', 'Applications', 'Audit history', 'Account'];
-const tabIcons: Record<Tab, LucideIcon> = { Overview: LayoutDashboard, 'Jobs': BriefcaseBusiness, 'Profile and preferences': UserRound, Agent: Bot, Approvals: CheckCheck, Applications: ClipboardList, 'Audit history': ScrollText, Account: UserCircle };
+const tabs: Tab[] = ['Overview', 'Live AI Agent', 'Profile and preferences', 'Synthetic agent demo', 'Approvals', 'Applications', 'Audit history', 'Account'];
+const tabIcons: Record<Tab, LucideIcon> = { Overview: LayoutDashboard, 'Live AI Agent': BriefcaseBusiness, 'Profile and preferences': UserRound, 'Synthetic agent demo': Bot, Approvals: CheckCheck, Applications: ClipboardList, 'Audit history': ScrollText, Account: UserCircle };
 const statuses = ['drafted', 'applied', 'interview', 'offer', 'hired', 'rejected', 'no_response', 'offer_declined', 'withdrawn'];
 const emptyData = { headline: '', summary: '', years: '', experience: '', skills: '', education: '', target_roles: '', locations: '', employment_types: '', work_authorization: '', objectives: '', deal_breakers: '' };
 const profileFields: [string, string, number][] = [
@@ -146,7 +146,7 @@ export default function Workspace() {
 
   const loadTab = useCallback(async (name: Tab, force = false) => {
     if (!user || !organizationId || (loaded[name] && !force)) return;
-    if (name === 'Jobs') return; // JobsPanel loads its own data
+    if (name === 'Live AI Agent') return; // JobsPanel loads its own data
     setSectionLoading(true); setError(''); setRetryTask(() => () => loadTab(name, true));
     try {
       if (name === 'Overview') {
@@ -360,7 +360,7 @@ export default function Workspace() {
           {overviewUsesDecisions ? <ListRows items={overviewRecent.slice(0, 6)} empty="No recent decisions returned." render={(item, i) => <div key={item.audit_seq ?? i} className="rounded-lg border border-border p-4 text-sm"><strong>Audit #{text(item.audit_seq)}</strong><p className="mt-1">{text(item.decision)} · {text(item.title)} · {text(item.company)}</p><p className="mt-1 text-muted-foreground">{text(item.created_at)}</p></div>}/> : <ListRows items={overviewRecent.slice(0, 6)} empty="No audit events returned." render={(item, i) => <AuditRow key={item.seq ?? i} item={item}/>}/>}
         </Panel>}
 
-        {tab === 'Jobs' && <JobsPanel orgId={organizationId} onSignedOut={goToSignIn} openProfile={() => setTab('Profile and preferences')} onSaved={() => setLoaded(prev => ({ ...prev, Overview: false, Applications: false }))}/>}
+        {tab === 'Live AI Agent' && <JobsPanel orgId={organizationId} onSignedOut={goToSignIn} openProfile={() => setTab('Profile and preferences')} onSaved={() => setLoaded(prev => ({ ...prev, Overview: false, Applications: false }))}/>}
 
         {tab === 'Profile and preferences' && <Panel title="Profile and preferences" loading={sectionLoading || profileBusy} error={error} retry={() => void loadTab('Profile and preferences', true)}>
           {profiles.length > 1 && <Field label="Choose a profile"><select className={inputClass} disabled={profileBusy} value={profile?.id ?? ''} onChange={e => void loadProfile(e.target.value)}>{profiles.map(p => <option key={p.id} value={p.id}>{text(p.display_name)}{p.is_synthetic && !/synthetic/i.test(p.display_name) ? ' · synthetic' : ''}</option>)}</select></Field>}
@@ -376,7 +376,7 @@ export default function Workspace() {
           </form>
         </Panel>}
 
-        {tab === 'Agent' && <Panel title="Agent" loading={agentBusy} error={error} retry={() => void runAgent({ preventDefault() {} } as FormEvent<HTMLFormElement>)}>
+        {tab === 'Synthetic agent demo' && <Panel title="Synthetic agent demo" loading={agentBusy} error={error} retry={() => void runAgent({ preventDefault() {} } as FormEvent<HTMLFormElement>)}>
           <div className="mb-5 flex flex-wrap gap-2"><Badge>Synthetic jobs</Badge><Badge>Deterministic scoring, no LLM</Badge><Badge>Approvals simulated</Badge><Badge>Uses your saved profile</Badge></div>
           <form className="space-y-5" onSubmit={runAgent}>
             <Field label="Goal"><textarea className={inputClass} rows={4} maxLength={4000} value={goal} onChange={e => setGoal(e.target.value)} placeholder="AI roles in Dubai. Exclude sales and night shifts."/></Field>
@@ -547,15 +547,15 @@ function JobsPanel({ orgId, onSignedOut, openProfile, onSaved }: { orgId: string
   const ruledOut = shown.filter((x: AnyRecord) => x.excluded.length);
   return <>
     <section className="surface-card p-5 sm:p-7" aria-labelledby="find-jobs-title">
-      <h2 id="find-jobs-title" className="text-xl font-semibold">Find live jobs</h2>
-      <p className="mt-2 text-sm leading-6 text-muted-foreground">Searches open roles on employers’ own public Greenhouse job boards. Every posting is safety-checked, de-duplicated and stored with its link.</p>
+      <h2 id="find-jobs-title" className="text-xl font-semibold">AI Job Search Agent · live workflow</h2>
+      <p className="mt-2 text-sm leading-6 text-muted-foreground">Searches public employer Greenhouse boards, safety-checks and stores the retrieved posting, ranks it against your profile, then offers a separate AI evaluation. You decide which jobs to approve into your shortlist. It never submits an application or contacts an employer.</p>
       <form className="mt-5 space-y-5" onSubmit={search}>
         <fieldset><legend className="form-label">Employers (up to {caps.max_boards})</legend><div className="flex flex-wrap gap-x-5 gap-y-2">{caps.boards.map((b: AnyRecord) => <label key={b.id} className="inline-flex min-h-9 items-center gap-2 text-sm"><input type="checkbox" checked={boards.includes(b.id)} disabled={!boards.includes(b.id) && boards.length >= caps.max_boards} onChange={e => setBoards(prev => e.target.checked ? [...prev, b.id] : prev.filter(x => x !== b.id))}/>{b.name}</label>)}</div></fieldset>
         <div className="grid gap-5 sm:grid-cols-2"><Field label="Title contains all words of (one per line, empty for any)"><textarea className={inputClass} rows={3} value={titles} onChange={e => setTitles(e.target.value)}/></Field><Field label="Location contains (one per line, empty for any)"><textarea className={inputClass} rows={3} value={places} onChange={e => setPlaces(e.target.value)}/></Field></div>
         <button type="submit" className={primaryClass} disabled={busy !== '' || !boards.length}><Search size={17} aria-hidden="true"/>{busy === 'search' ? 'Searching job boards…' : 'Search job boards'}</button>
       </form>
       {error && <div className="mt-5"><Message error>{error}</Message></div>}
-      {summary && <div className="mt-5"><Message>{summary.matched} open roles fit the search; {summary.new} new, {summary.known} already stored.{summary.matched > summary.limit ? ` Only the ${summary.limit} most recent are fetched per search: narrow it to see others.` : ''}{summary.boards.filter((b: AnyRecord) => b.error).map((b: AnyRecord) => ` ${b.name} could not be reached.`).join('')}</Message></div>}
+      {summary && <div className="mt-5"><Message>{summary.matched} open roles fit the search; {summary.new} new, {summary.known} already stored.{summary.matched > summary.limit ? ` Only the ${summary.limit} most recent are fetched per search: narrow it to see others.` : ''}{summary.board_failures?.map((b: AnyRecord) => ` ${b.board}: ${b.listing_error ? `listing failed (${b.listing_error})` : `${b.detail_failures} posting detail request(s) failed`}.`).join('')}</Message></div>}
       {runs.length > 0 && <details className="mt-5 text-sm"><summary className="cursor-pointer font-semibold">Search history</summary><ul className="mt-2 space-y-1 text-muted-foreground">{runs.map(r => <li key={r.audit_seq}>{new Date(r.created_at).toLocaleString()}: {r.details.matched} matched, {r.details.new} new, {r.details.known} already stored</li>)}</ul></details>}
     </section>
     <section className="surface-card p-5 sm:p-7" aria-labelledby="ranked-jobs-title">
@@ -571,14 +571,14 @@ function JobsPanel({ orgId, onSignedOut, openProfile, onSaved }: { orgId: string
 function LiveJob({ job, status, evaluation, canEvaluate, pending, working, save, evaluate, show }: { job: AnyRecord; status?: string; evaluation?: AnyRecord; canEvaluate: boolean; pending: boolean; working: boolean; save: (job: AnyRecord) => void; evaluate: (job: AnyRecord) => void; show: (job: AnyRecord, id: string) => unknown }) {
   const safeUrl = typeof job.url === 'string' && /^https?:\/\//i.test(job.url);
   return <article className="rounded-xl border border-border bg-card p-5">
-    <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><h3 className="text-lg font-semibold">{text(job.title)}</h3><p className="mt-1 text-sm text-muted-foreground">{text(job.company)} · {text(job.location)} · {job.posted_at ? `posted ${when(job.posted_at)}` : `found ${when(job.found_at)}`}</p></div><div className="flex gap-2"><Badge>{job.score}</Badge><Badge>{job.band}</Badge></div></div>
+    <div className="flex flex-wrap items-start justify-between gap-3"><div className="min-w-0"><h3 className="text-lg font-semibold">{text(job.title)}</h3><p className="mt-1 text-sm text-muted-foreground">{text(job.company)} · {text(job.location)} · {job.posted_at ? `posted ${when(job.posted_at)}` : 'posting date unavailable'}</p><p className="mt-1 text-xs text-muted-foreground">Retrieved and stored {when(job.found_at)}</p></div><div className="flex gap-2"><Badge>{job.score}</Badge><Badge>{job.band}</Badge></div></div>
     {job.needs_review && <div className="mt-4"><Message error>This posting contains text aimed at an AI tool rather than a reader. Read it yourself before relying on it. It cannot be sent for AI evaluation from here.</Message></div>}
     <dl className="mt-4 grid gap-3 sm:grid-cols-2">{job.parts.map((part: AnyRecord) => <div key={part.name}><dt className="flex justify-between text-xs font-semibold uppercase tracking-wide"><span>{part.name}</span><span>{part.percent}%</span></dt><dd className="mt-1 text-sm text-muted-foreground"><span className="mb-1 block h-1.5 overflow-hidden rounded-full bg-muted"><span className="block h-full bg-brand" style={{ width: `${part.percent}%` }}/></span>{text(part.note)}</dd></div>)}</dl>
     {job.unchecked.length > 0 && <p className="mt-4 text-sm text-muted-foreground"><strong>Check yourself:</strong> {job.unchecked.map((x: AnyRecord) => x.mentioned ? `“${x.phrase}” (the posting says: ${x.mentioned})` : `“${x.phrase}” (not mentioned)`).join('; ')}</p>}
     <details className="mt-4 text-sm"><summary className="cursor-pointer font-semibold">Evidence: {job.evidence.length} of your skills in the posting</summary><ul className="mt-3 space-y-2">{job.evidence.map((x: AnyRecord) => <li key={x.skill}><strong>{x.skill}</strong><span className="block text-muted-foreground">“{x.quote}”</span></li>)}</ul>{job.not_mentioned.length > 0 && <p className="mt-3 text-muted-foreground"><strong>Not mentioned:</strong> {job.not_mentioned.join(', ')}</p>}</details>
     {evaluation && <Evaluation item={evaluation}/>}
     <div className="mt-5 flex flex-wrap items-center gap-3">
-      {status ? <Badge>Tracked: {statusLabel(status)}</Badge> : <button type="button" className={primaryClass} disabled={pending} onClick={() => save(job)}>Save to applications</button>}
+      {status ? <Badge>Shortlisted: {statusLabel(status)}</Badge> : <button type="button" className={primaryClass} disabled={pending} onClick={() => save(job)}>Approve and add to shortlist</button>}
       {evaluation && !evaluation.result && evaluation.status !== 'failed' ? <button type="button" className={buttonClass} disabled={pending} onClick={() => void show(job, evaluation.id)}>{working ? 'Waiting for the AI evaluation…' : 'Show AI evaluation'}</button>
         : canEvaluate && !job.needs_review && !evaluation?.result && <button type="button" className={buttonClass} disabled={pending} onClick={() => evaluate(job)}><Sparkles size={16} aria-hidden="true"/>{working ? 'Working…' : 'Evaluate with AI'}</button>}
       {safeUrl && <a className={buttonClass} href={job.url} target="_blank" rel="noopener noreferrer">Open on employer’s site</a>}

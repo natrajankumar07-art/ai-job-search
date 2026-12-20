@@ -45,7 +45,24 @@ class DiscoverTests(unittest.TestCase):
         self.assertEqual([p["title"] for p in out["postings"]], ["Senior Software Engineer, AI", "AI Strategy Manager"])
         self.assertEqual([(b["board"], b["matched"], b["error"]) for b in out["boards"]],
                          [("tamara", 2, None), ("careem", 0, "TimeoutError")])
+        self.assertTrue(all(p["retrieved_at"].tzinfo for p in out["postings"]))
         self.assertEqual(len(discovery.discover(["tamara"], [], [], limit=1, fetch=board)["postings"]), 1)
+
+    def test_detail_failures_are_reported_without_dropping_successful_postings(self):
+        def partial(url):
+            if url.endswith("/jobs"):
+                return {"jobs": [{"id": 1, "title": "AI Strategy Manager", "location": {"name": "Dubai"},
+                                  "absolute_url": "https://job-boards.greenhouse.io/tamara/jobs/1"},
+                                 {"id": 2, "title": "AI Strategy Lead", "location": {"name": "Dubai"},
+                                  "absolute_url": "https://job-boards.greenhouse.io/tamara/jobs/2"}]}
+            if url.endswith("/1"):
+                return {"content": "Responsibilities: Plan AI strategy."}
+            raise TimeoutError()
+
+        out = discovery.discover(["tamara"], [], [], fetch=partial)
+        self.assertEqual(len(out["postings"]), 1)
+        self.assertEqual(out["boards"][0]["detail_failures"], 1)
+        self.assertEqual(out["boards"][0]["detail_error_types"], ["TimeoutError"])
 
     def test_matching_reads_duties_not_mentions(self):
         row = {"id": 1, "company": "Tamara", "url": "https://x.test", "posted_at": None, "created_at": None, "guard_needs_review": False}
@@ -102,16 +119,25 @@ class DiscoveryApiTests(base.PlatformTest):
         items = {x["title"]: x for x in got["items"]}
         top = got["items"][0]
         self.assertEqual((top["title"], top["band"]), ("AI Strategy Manager", "Strong match"))
+        self.assertIsNotNone(top["found_at"])
         self.assertTrue(top["posted_at"].startswith("2026-12-10"))
         engineer = items["Senior Software Engineer, AI"]
         self.assertEqual((engineer["score"], engineer["band"]), (None, "Excluded"))
         self.assertEqual(engineer["excluded"][0]["phrase"], "Pure software engineering")
         self.assertTrue(items["AI Strategy Lead"]["needs_review"])  # instruction in the posting: flagged, and no effect on its score
         self.assertLess(items["AI Strategy Lead"]["score"], top["score"])
+        trace = self.api.get("/api/v1/audit-events", headers=self.h()).json()["items"]
+        retrieved = [x for x in trace if x["action"] == "posting.created"]
+        self.assertEqual(len(retrieved), 3)
+        self.assertTrue(all(x["details"]["retrieved_at"].endswith("+00:00") for x in retrieved))
 
         made = self.api.post("/api/v1/applications", headers=self.h(),
                              json={"profile_id": saved["id"], "posting_id": top["posting_id"]})
         self.assertEqual(made.status_code, 201, made.text)
+        trace = self.api.get("/api/v1/audit-events", headers=self.h()).json()["items"]
+        approval = next(x for x in trace if x["action"] == "application.created")
+        self.assertTrue(approval["details"]["user_approved"])
+        self.assertEqual(approval["details"]["posting_id"], top["posting_id"])
         row = self.api.get("/api/v1/applications", headers=self.h()).json()["items"][0]
         self.assertEqual((row["title"], row["status"]), ("AI Strategy Manager", "drafted"))
         board_ = self.api.get("/api/v1/dashboard", headers=self.h()).json()
@@ -130,6 +156,13 @@ class DiscoveryApiTests(base.PlatformTest):
         for boards in ([], ["evil.test/x"], ["../tamara"], ["tamara"] * 6):
             self.assertEqual(post({"boards": boards}, self.h()), 422, boards)
         self.assertEqual(self.api.get("/api/v1/capabilities", headers=self.h()).json()["ai_evaluation"], False)
+
+    def test_discovery_api_returns_board_failure_details(self):
+        with mock.patch("backend.api.app.DISCOVERY_PAUSE", 0):
+            r = self.api.post(self.RUNS, headers=self.h(), json={"boards": ["careem"]})
+        self.assertEqual(r.status_code, 201, r.text)
+        self.assertEqual(r.json()["board_failures"], [{"board": "careem", "listing_error": "TimeoutError",
+                                                        "detail_failures": 0, "detail_error_types": []}])
 
 
 if __name__ == "__main__":

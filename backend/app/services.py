@@ -23,7 +23,8 @@ class ServiceError(Exception):
 
 
 def ingest_posting(cur, org_id, *, raw_text: str, title: str, company: str, location=None, url=None,
-                   source_id=None, posted_at=None, actor_user_id=None, actor_kind: str = "user") -> tuple[dict, bool]:
+                   source_id=None, posted_at=None, retrieved_at=None, actor_user_id=None,
+                   actor_kind: str = "user") -> tuple[dict, bool]:
     """Gate, de-duplicate and store a posting. Returns (posting, created)."""
     if source_id is not None and repo.get_source(cur, source_id) is None:
         raise ServiceError("not_found", "job source not found", status=404)
@@ -43,7 +44,8 @@ def ingest_posting(cur, org_id, *, raw_text: str, title: str, company: str, loca
     audit.append(cur, org_id, "posting.created", actor_kind=actor_kind, actor_user_id=actor_user_id,
                  target_type="job_posting", target_id=posting["id"],
                  details={"guard_needs_review": needs_review, "guard_verdict": verdict,
-                          "content_sha256": posting["content_sha256"]})
+                          "content_sha256": posting["content_sha256"],
+                          **({"retrieved_at": retrieved_at.isoformat()} if retrieved_at is not None else {})})
     return posting, True
 
 

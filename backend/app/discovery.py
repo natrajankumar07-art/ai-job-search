@@ -14,7 +14,7 @@ import html
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timezone
 
 BASE = "https://boards-api.greenhouse.io/v1/boards"
 BOARDS = {"tamara": "Tamara", "careem": "Careem", "scaleai": "Scale AI", "databricks": "Databricks", "datadog": "Datadog",
@@ -66,9 +66,10 @@ def discover(boards: list[str], titles: list[str], locations: list[str], *, limi
     def detail(item):
         board, job = item
         try:
-            return board, job, html.unescape(fetch(f"{BASE}/{board}/jobs/{int(job['id'])}")["content"])
-        except Exception:
-            return board, job, None
+            content = html.unescape(fetch(f"{BASE}/{board}/jobs/{int(job['id'])}")["content"])
+            return board, job, content, None, datetime.now(timezone.utc)
+        except Exception as exc:
+            return board, job, None, type(exc).__name__, None
 
     report, found = [], []
     with ThreadPoolExecutor(5) as pool:
@@ -80,11 +81,20 @@ def discover(boards: list[str], titles: list[str], locations: list[str], *, limi
             found += [(board, j) for j in hits]
         found.sort(key=lambda x: str(x[1].get("first_published") or x[1].get("updated_at") or ""), reverse=True)
         details = list(pool.map(detail, found[:limit]))
+    detail_failures = {}
+    for board, _, content, error, retrieved_at in details:
+        if error:
+            detail_failures.setdefault(board, []).append(error)
     postings = []
-    for board, job, content in details:
+    for board, job, content, error, retrieved_at in details:
         if not content or not str(job.get("absolute_url", "")).startswith("https://"):
             continue
         postings.append({"board": board, "title": str(job["title"]).strip()[:300], "company": BOARDS[board],
                          "location": str((job.get("location") or {}).get("name") or "")[:300] or None,
-                         "url": job["absolute_url"], "text": content[:200_000], "posted_at": _date(job.get("first_published"))})
+                         "url": job["absolute_url"], "text": content[:200_000], "posted_at": _date(job.get("first_published")),
+                         "retrieved_at": retrieved_at})
+    for row in report:
+        failures = detail_failures.get(row["board"], [])
+        row["detail_failures"] = len(failures)
+        row["detail_error_types"] = sorted(set(failures))
     return {"boards": report, "matched": len(found), "postings": postings}
