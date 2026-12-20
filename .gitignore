@@ -127,3 +127,6 @@ company_research/*.json
 
 # Brainstorm mockups (superpowers visual companion) - never ship
 .superpowers/
+.vercel
+.env*
+/public/app/

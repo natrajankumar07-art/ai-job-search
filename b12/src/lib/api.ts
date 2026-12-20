@@ -1,5 +1,4 @@
-export const API_BASE = (import.meta.env.PUBLIC_API_BASE ?? '').replace(/\/$/, '');
-export const API_ROOT = API_BASE ? `${API_BASE}/api/v1` : '';
+export const API_ROOT = '/api/v1';
 export const REQUEST_TIMEOUT_MS = 20_000;
 
 export type ApiErrorShape = { error?: { code?: string; message?: string } };

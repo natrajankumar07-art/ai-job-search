@@ -1,8 +1,5 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "functions": {
-    "backend/api/asgi.py": {
-      "excludeFiles": "{.agents/**,.claude/**,.github/**,assets/**,b12/**,company_research/**,cover_letters/**,cv/**,docs/**,documents/**,job_scraper/**,templates/**,tests/**,upskill/**,backend/evals/**,**/__pycache__/**}"
-    }
-  }
+  "framework": "python",
+  "buildCommand": "npm run build"
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Bot, BriefcaseBusiness, CheckCheck, ClipboardList, LayoutDashboard, Search, ScrollText, ShieldCheck, Sparkles, UserCircle, UserRound, type LucideIcon } from 'lucide-react';
-import { API_BASE, ApiError, clearCsrfToken, refreshCsrf, request } from '../lib/api';
+import { API_ROOT, ApiError, clearCsrfToken, refreshCsrf, request } from '../lib/api';
 
 type Tab = 'Overview' | 'Jobs' | 'Profile and preferences' | 'Agent' | 'Approvals' | 'Applications' | 'Audit history' | 'Account';
 type AnyRecord = Record<string, any>;
@@ -120,7 +120,7 @@ export default function Workspace() {
   }, []);
 
   useEffect(() => {
-    if (!API_BASE) return;
+    if (!API_ROOT) return;
     let active = true;
     (async () => {
       try {
@@ -317,7 +317,7 @@ export default function Workspace() {
     } finally { setBusy(false); }
   }
 
-  if (!API_BASE) return <NotConnectedWorkspace />;
+  if (!API_ROOT) return <NotConnectedWorkspace />;
   if (!ready) return <div className="site-shell py-16"><Message>{bootError || 'Connecting securely…'}</Message></div>;
   if (bootError && !user) return <div className="site-shell py-12"><div className="mx-auto max-w-xl space-y-4"><h1 className="section-title">Workspace connection</h1><Message error>{bootError}</Message><button className={buttonClass} onClick={() => window.location.reload()}>Retry</button></div></div>;
 
