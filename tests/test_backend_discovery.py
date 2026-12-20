@@ -83,7 +83,21 @@ class DiscoverTests(unittest.TestCase):
                          [False, False, True, True])
         # Nothing saved to judge by is left out, never scored as a pass.
         bare = matching.match({"skills": ["AI strategy"], "years": 5}, {**row, "title": "X", "location": None, "cleaned_text": "AI strategy"})
-        self.assertEqual([p["name"] for p in bare["parts"]], ["skills"])
+        self.assertEqual([p["name"] for p in bare["parts"]], ["skills", "location"])
+        self.assertEqual(bare["parts"][-1]["percent"], 0)
+
+    def test_tiered_location_scores_and_variations(self):
+        for place in ("Dubai", "Dubai, UAE", "Abu Dhabi", "Abu Dhabi, UAE",
+                      "Abu Dhabi, United Arab Emirates"):
+            with self.subTest(place=place):
+                self.assertEqual(matching.location_score(place) * matching.WEIGHTS["location"], 15)
+        for place in ("Singapore", "London, UK", "New York, NY", "San Francisco, CA",
+                      "Bengaluru, India", "Mumbai, India", "Delhi NCR, India"):
+            with self.subTest(place=place):
+                self.assertEqual(matching.location_score(place) * matching.WEIGHTS["location"], 9)
+        for place in ("Riyadh, Saudi Arabia", "United Arab Emirates", ""):
+            with self.subTest(place=place):
+                self.assertEqual(matching.location_score(place) * matching.WEIGHTS["location"], 0)
 
 
 @unittest.skipUnless(base.DEPS, "requires the backend dependencies and PostgreSQL binaries")
